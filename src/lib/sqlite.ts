@@ -25,6 +25,11 @@ export type RunQuery = (sql: string, params: any[]) => Promise<Record<string, an
 const READ_CONNECTIONS = 10;
 const BUSY_TIMEOUT = 5000;
 const REGEX_TIMEOUT = 1000;
+// An overloaded libsql-server can pause writes for 20 seconds while it compacts its log, so an answer
+// is only considered lost well after that.
+const WRITE_TIMEOUT = 60_000;
+// Transactions queue like other writes, instead of failing when they have not started in 2 seconds.
+export const MAX_WAIT = 2 ** 31 - 1;
 
 // ---------------------------------------------------------------------------
 // Connection
@@ -35,7 +40,7 @@ const REGEX_TIMEOUT = 1000;
  * remote database every query would wait for the round trips of the ones before it, so remote
  * databases get extra connections for reading.
  */
-export function createAdapter(url: string): AdapterFactory {
+export function createAdapter(url: string, writeTimeout = WRITE_TIMEOUT): AdapterFactory {
   const config: Config = {
     url,
     authToken: process.env.DATABASE_AUTH_TOKEN || process.env.TURSO_AUTH_TOKEN,
@@ -62,18 +67,51 @@ export function createAdapter(url: string): AdapterFactory {
         }
       }
 
-      const factory = new LibSqlFactory(config, { timestampFormat: 'unixepoch-ms' });
-      const writer = await factory.connect();
+      const options = { timestampFormat: 'unixepoch-ms' } as const;
+      const factory = new LibSqlFactory(config, options);
 
       if (url.startsWith('file:')) {
-        return writer;
+        return factory.connect();
       }
 
       return splitReads(
-        writer,
+        await new LibSqlFactory(
+          { ...config, fetch: createWriteFetch(writeTimeout) },
+          options,
+        ).connect(),
         await Promise.all(Array.from({ length: READ_CONNECTIONS }, () => factory.connect())),
       );
     },
+  };
+}
+
+/**
+ * All writes wait for the one before them, so one that never gets an answer would block the rest.
+ * The deadline covers the response body as well. A late write is not sent again, because the
+ * database may have saved it.
+ */
+function createWriteFetch(timeout: number) {
+  return async (request: Request) => {
+    const signal = AbortSignal.timeout(timeout);
+
+    try {
+      const response = await fetch(request, { signal });
+
+      return new Response(await response.arrayBuffer(), response);
+    } catch (e) {
+      if (!signal.aborted) {
+        throw e;
+      }
+
+      const error = new Error(
+        `The database did not answer a write within ${timeout} ms. It may still have been saved.`,
+        { cause: e },
+      );
+
+      // eslint-disable-next-line no-console
+      console.error(error.message);
+      throw error;
+    }
   };
 }
 
@@ -103,9 +141,8 @@ export function restoreErrorCodes<T extends Pick<Client, 'execute'>>(target: T):
 /**
  * Sends each read to the least busy reader and everything else to the writer.
  *
- * SQLite has a single write lock. Sending writes one at a time costs nothing on the server, and
- * concurrent write transactions either fail with SQLITE_BUSY or deadlock libsql-server (seen with
- * sqld 0.24.32: every later write hangs until it is restarted).
+ * SQLite has a single write lock. Sending writes one at a time costs nothing on the server, while
+ * concurrent ones wait for each other there and can fail with SQLITE_BUSY.
  */
 export function splitReads(writer: Adapter, readers: Adapter[]): Adapter {
   const active = new Map(readers.map(reader => [reader, 0]));

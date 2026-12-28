@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createClient } from '@libsql/client';
@@ -303,6 +305,72 @@ describe('connection', () => {
     const client = restoreErrorCodes({ execute: vi.fn().mockRejectedValue(error) });
 
     await expect(client.execute('')).rejects.toMatchObject({ rawCode: 2067 });
+  });
+
+  test('a stalled write fails, is logged and lets the next one through', async () => {
+    const received: string[] = [];
+    const result = {
+      cols: [],
+      rows: [],
+      affected_row_count: 1,
+      last_insert_rowid: null,
+    };
+    const server = http.createServer((request, response) => {
+      let body = '';
+
+      request.on('data', chunk => {
+        body += chunk;
+      });
+      request.on('end', () => {
+        const { requests } = JSON.parse(body);
+        const reply = JSON.stringify({
+          baton: null,
+          base_url: null,
+          results: requests.map(({ type }: any) => ({ type: 'ok', response: { type, result } })),
+        });
+
+        received.push(requests[0].stmt.args[0].value);
+
+        // The first write gets no answer, and the second one half of it.
+        if (received.length === 1) return;
+
+        response.writeHead(200, { 'content-type': 'application/json' });
+
+        if (received.length === 2) response.write(reply.slice(0, 20));
+        else response.end(reply);
+      });
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+
+    const { port } = server.address() as AddressInfo;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const adapter = await createAdapter(`http://127.0.0.1:${port}`, 200).connect();
+    const write = (value: string) =>
+      adapter.executeRaw({
+        sql: 'insert into a values (?)',
+        args: [value],
+        argTypes: [{ scalarType: 'string', arity: 'scalar' }],
+      });
+    const results = await Promise.race([
+      Promise.allSettled(['a', 'b', 'c'].map(write)),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('The write queue is stuck')), 3000);
+      }),
+    ]).finally(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+
+    expect(results.map(({ status }) => status)).toEqual(['rejected', 'rejected', 'fulfilled']);
+    expect((results[0] as PromiseRejectedResult).reason.message).toMatch(
+      /may still have been saved/,
+    );
+    expect(log).toHaveBeenCalledTimes(2);
+    // Neither was sent again, because it is unknown whether they were saved.
+    expect(received).toEqual(['a', 'b', 'c']);
+    log.mockRestore();
+    await adapter.dispose();
   });
 
   test('only reads are spread over the readers', async () => {
