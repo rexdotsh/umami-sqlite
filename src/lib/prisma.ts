@@ -902,15 +902,17 @@ function getClient() {
       adapter: sqlite.createAdapter(url),
       errorFormat: 'pretty',
       ...(logQuery ? PRISMA_LOG_OPTIONS : {}),
-    }) as unknown as PrismaClient;
+    });
 
     if (logQuery) {
       sqliteClient.$on('query' as never, log);
     }
 
+    const extended = sqlite.normalizeClient(sqliteClient) as unknown as PrismaClient;
+
     log('Prisma initialized (SQLite)');
-    globalThis[PRISMA] ??= sqliteClient;
-    return sqliteClient;
+    globalThis[PRISMA] ??= extended;
+    return extended;
   }
 
   const schema = getSchema();

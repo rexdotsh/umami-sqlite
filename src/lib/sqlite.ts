@@ -11,7 +11,8 @@
  */
 import { runInNewContext } from 'node:vm';
 import type { Client, Config } from '@libsql/client';
-import type { PrismaClient } from '@/generated/prisma-sqlite/client/client';
+import { Prisma, type PrismaClient } from '@/generated/prisma-sqlite/client/client';
+import nativeTypes from '@/generated/prisma-sqlite/native-types.json';
 
 type AdapterFactory = Extract<
   ConstructorParameters<typeof PrismaClient>[0],
@@ -134,6 +135,61 @@ export function splitReads(writer: Adapter, readers: Adapter[]): Adapter {
       await Promise.all([writer, ...readers].map(adapter => adapter.dispose()));
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+
+const UUID_FIELDS = new Set(nativeTypes.uuid);
+const JSON_FIELDS = new Set(nativeTypes.json);
+const DECIMAL_SCALES: Record<string, number> = nativeTypes.decimal;
+
+/** Does what the PostgreSQL column of the field does: lowercase UUIDs and round decimals. */
+function normalizeValue(field: string, value: any) {
+  if (typeof value === 'string' && UUID_FIELDS.has(field)) {
+    return value.toLowerCase();
+  }
+
+  if (typeof value === 'number' && Object.hasOwn(DECIMAL_SCALES, field)) {
+    return new Prisma.Decimal(value).toDecimalPlaces(DECIMAL_SCALES[field]).toNumber();
+  }
+
+  return value;
+}
+
+/** Normalizes the arguments of a Prisma operation. `{ id: { in: [...] } }` holds values of `id`. */
+function normalizeArgs(args: any, field?: string): any {
+  if (Array.isArray(args)) {
+    return args.map(item => normalizeArgs(item, field));
+  }
+
+  if (
+    args === null ||
+    typeof args !== 'object' ||
+    Object.getPrototypeOf(args) !== Object.prototype
+  ) {
+    return normalizeValue(field, args);
+  }
+
+  return Object.fromEntries(
+    Object.entries(args).map(([key, value]) => [
+      key,
+      JSON_FIELDS.has(key) ? value : normalizeArgs(value, isFilter(key) ? field : key),
+    ]),
+  );
+}
+
+const isFilter = (key: string) => ['equals', 'in', 'notIn', 'not'].includes(key);
+
+export function normalizeClient(client: PrismaClient) {
+  return client.$extends({
+    query: {
+      $allModels: {
+        $allOperations: ({ args, query }) => query(normalizeArgs(args)),
+      },
+    },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -427,8 +483,8 @@ function translate(sql: string, data: Record<string, any>, decoders: CompiledQue
       inList(param, 'split'),
     )
     .replace(regex(String.raw`!= all\((${PLACEHOLDER})\)`), (_, param) => `not ${inList(param)}`)
-    .replace(regex(String.raw`= any\((${PLACEHOLDER})(?:::uuid\[\])?\)`), (_, param) =>
-      inList(param),
+    .replace(regex(String.raw`= any\((${PLACEHOLDER})(::uuid\[\])?\)`), (_, param, uuids) =>
+      inList(param, uuids ? 'uuids' : 'json'),
     );
 
   // Pattern matching
@@ -539,12 +595,14 @@ function getJsonEachSQL(body: string) {
 
 const BINDINGS: Record<string, (value: any) => any> = {
   json: value => JSON.stringify(value ?? []),
+  uuid: value => value?.toLowerCase() ?? null,
+  uuids: value => JSON.stringify(value ?? []).toLowerCase(),
   split: value => JSON.stringify(String(value ?? '').split(',')),
   glob: value => likeToGlob(String(value)),
   date: value => String(value).slice(0, 10),
 };
 
-function bindValue(value: any, type?: string) {
+function bindValue(name: string, value: any, type?: string) {
   if (type in BINDINGS) {
     return BINDINGS[type](value);
   }
@@ -553,7 +611,7 @@ function bindValue(value: any, type?: string) {
     return value.getTime();
   }
 
-  return value ?? null;
+  return normalizeValue(name, value) ?? null;
 }
 
 /** Turns a `{{param}}` query for PostgreSQL into SQL and positional parameters for SQLite. */
@@ -564,7 +622,7 @@ export function compileQuery(sql: string, data: Record<string, any>): CompiledQu
   const query = translate(sql, data, decoders).replace(
     /\{\{\s*(\w+)(?:::(\w+))?\s*\}\}/g,
     (_, name, type) => {
-      params.push(bindValue(data[name], type));
+      params.push(bindValue(name, data[name], type));
 
       return '?';
     },
