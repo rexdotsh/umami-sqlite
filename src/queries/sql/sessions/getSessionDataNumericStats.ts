@@ -1,7 +1,8 @@
 import clickhouse from '@/lib/clickhouse';
 import { EVENT_TYPE } from '@/lib/constants';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
+import { CLICKHOUSE, PRISMA, runQuery, SQLITE } from '@/lib/db';
 import prisma from '@/lib/prisma';
+import { getPercentileSQL, getRankColumnsSQL } from '@/lib/sqlite';
 import type { EventDataNumericStats, PropertyFilter, QueryFilters } from '@/lib/types';
 
 const FUNCTION_NAME = 'getSessionDataNumericStats';
@@ -16,6 +17,7 @@ export async function getSessionDataNumericStats(
 ): Promise<EventDataNumericStats> {
   return runQuery({
     [PRISMA]: () => relationalQuery(...args),
+    [SQLITE]: () => sqliteQuery(...args),
     [CLICKHOUSE]: () => clickhouseQuery(...args),
   }).then(results => results?.[0]);
 }
@@ -65,6 +67,60 @@ async function relationalQuery(
     where session_data.website_id = {{websiteId::uuid}}
       and session_data.data_key = {{propertyName}}
       and session_data.data_type = 2
+    `,
+    { ...queryParams, propertyName, ...pfParams },
+    FUNCTION_NAME,
+  );
+}
+
+async function sqliteQuery(
+  websiteId: string,
+  propertyName: string,
+  filters: QueryFilters,
+  propertyFilters: PropertyFilter[] = [],
+) {
+  const { timezone = 'utc' } = filters;
+  const { rawQuery, parseFilters, getPropertyFilterQuery } = prisma;
+  const { filterQuery, cohortQuery, joinSessionQuery, queryParams } = parseFilters({
+    ...filters,
+    websiteId,
+    timezone,
+  });
+  const { sql: pfSQL, params: pfParams } = getPropertyFilterQuery(
+    propertyFilters,
+    'session',
+    timezone,
+  );
+
+  return rawQuery(
+    `
+    with filtered_sessions as (
+      select distinct website_event.session_id, website_event.website_id
+      from website_event
+      ${cohortQuery}
+      ${joinSessionQuery}
+      where website_event.website_id = {{websiteId::uuid}}
+        and website_event.created_at between {{startDate}} and {{endDate}}
+        and website_event.event_type != ${EVENT_TYPE.performance}
+        ${filterQuery}
+        ${pfSQL}
+    )
+    select
+      coalesce(sum(value), 0) as "total",
+      coalesce(avg(value), 0) as "average",
+      coalesce(${getPercentileSQL(0.5)}, 0) as "median",
+      coalesce(max(value), 0) as "max",
+      coalesce(min(value), 0) as "min"
+    from (
+      select ${getRankColumnsSQL('session_data.number_value')}
+      from session_data
+      join filtered_sessions
+        on filtered_sessions.session_id = session_data.session_id
+          and filtered_sessions.website_id = session_data.website_id
+      where session_data.website_id = {{websiteId::uuid}}
+        and session_data.data_key = {{propertyName}}
+        and session_data.data_type = 2
+    ) ranked
     `,
     { ...queryParams, propertyName, ...pfParams },
     FUNCTION_NAME,

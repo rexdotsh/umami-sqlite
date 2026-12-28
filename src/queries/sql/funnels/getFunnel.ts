@@ -1,6 +1,6 @@
 import clickhouse from '@/lib/clickhouse';
 import { BREAKDOWN_FIELDS, EVENT_TYPE, FILTER_COLUMNS } from '@/lib/constants';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
+import { CLICKHOUSE, PRISMA, runQuery, SQLITE } from '@/lib/db';
 import prisma from '@/lib/prisma';
 import { getWildcardMatch } from '@/lib/search';
 import type { QueryFilters } from '@/lib/types';
@@ -169,7 +169,11 @@ export async function getFunnelTimes(
   ];
 
   const timesQuery =
-    (median: string, seconds: (from: string) => string): FinalQuery =>
+    (
+      median: string,
+      seconds: (from: string) => string,
+      rankColumns: (seconds: string) => string = () => '',
+    ): FinalQuery =>
     () =>
       `
     ${pairs
@@ -178,7 +182,7 @@ export async function getFunnelTimes(
       count(*) as sessions,
       ${median} as median
     from (
-      select session_id, min(${seconds(from)}) as seconds
+      select session_id, min(${seconds(from)}) as seconds${rankColumns(`min(${seconds(from)})`)}
       from level${to}
       group by session_id
     ) t`,
@@ -194,6 +198,18 @@ export async function getFunnelTimes(
         timesQuery(
           'percentile_disc(0.5) within group (order by floor(seconds))',
           from => `extract(epoch from (created_at - ${from}))`,
+        ),
+      ),
+    [SQLITE]: () =>
+      relationalQuery(
+        websiteId,
+        parameters,
+        filters,
+        timesQuery(
+          'max(case when row_num = (row_count + 1) / 2 then floor(seconds) end)',
+          from => `extract(epoch from (created_at - ${from}))`,
+          seconds =>
+            `, row_number() over (order by ${seconds}) as row_num, count(*) over () as row_count`,
         ),
       ),
     [CLICKHOUSE]: () =>

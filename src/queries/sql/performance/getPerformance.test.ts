@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/db', () => ({
   PRISMA: 'prisma',
+  SQLITE: 'sqlite',
   CLICKHOUSE: 'clickhouse',
   runQuery: (queries: any) => queries[mocks.backend](),
 }));

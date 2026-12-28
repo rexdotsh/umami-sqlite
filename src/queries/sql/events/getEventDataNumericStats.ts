@@ -1,6 +1,7 @@
 import clickhouse from '@/lib/clickhouse';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
+import { CLICKHOUSE, PRISMA, runQuery, SQLITE } from '@/lib/db';
 import prisma from '@/lib/prisma';
+import { getPercentileSQL, getRankColumnsSQL } from '@/lib/sqlite';
 import type { EventDataNumericStats, EventPropertyFilter, QueryFilters } from '@/lib/types';
 
 const FUNCTION_NAME = 'getEventDataNumericStats';
@@ -16,6 +17,7 @@ export async function getEventDataNumericStats(
 ): Promise<EventDataNumericStats> {
   return runQuery({
     [PRISMA]: () => relationalQuery(...args),
+    [SQLITE]: () => sqliteQuery(...args),
     [CLICKHOUSE]: () => clickhouseQuery(...args),
   }).then(results => results?.[0]);
 }
@@ -58,6 +60,53 @@ async function relationalQuery(
       and event_data.data_type = 2
       ${filterQuery}
       ${pfSQL}
+    `,
+    { ...queryParams, eventName, propertyName, ...pfParams },
+    FUNCTION_NAME,
+  );
+}
+
+async function sqliteQuery(
+  websiteId: string,
+  eventName: string,
+  propertyName: string,
+  filters: QueryFilters,
+  eventFilters: EventPropertyFilter[] = [],
+) {
+  const { timezone = 'utc' } = filters;
+  const { rawQuery, parseFilters, getPropertyFilterQuery } = prisma;
+  const { filterQuery, cohortQuery, joinSessionQuery, queryParams } = parseFilters({
+    ...filters,
+    websiteId,
+    timezone,
+  });
+  const { sql: pfSQL, params: pfParams } = getPropertyFilterQuery(eventFilters, 'event', timezone);
+
+  return rawQuery(
+    `
+    select
+      coalesce(sum(value), 0) as "total",
+      coalesce(avg(value), 0) as "average",
+      coalesce(${getPercentileSQL(0.5)}, 0) as "median",
+      coalesce(max(value), 0) as "max",
+      coalesce(min(value), 0) as "min"
+    from (
+      select ${getRankColumnsSQL('event_data.number_value')}
+      from event_data
+      join website_event on website_event.event_id = event_data.website_event_id
+        and website_event.website_id = {{websiteId::uuid}}
+        and website_event.created_at between {{startDate}} and {{endDate}}
+        and website_event.event_type = 2
+        and website_event.event_name = {{eventName}}
+      ${cohortQuery}
+      ${joinSessionQuery}
+      where event_data.website_id = {{websiteId::uuid}}
+        and event_data.created_at between {{startDate}} and {{endDate}}
+        and event_data.data_key = {{propertyName}}
+        and event_data.data_type = 2
+        ${filterQuery}
+        ${pfSQL}
+    ) ranked
     `,
     { ...queryParams, eventName, propertyName, ...pfParams },
     FUNCTION_NAME,

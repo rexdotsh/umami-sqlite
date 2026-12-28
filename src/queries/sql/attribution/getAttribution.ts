@@ -1,6 +1,6 @@
 import clickhouse from '@/lib/clickhouse';
 import { EVENT_TYPE } from '@/lib/constants';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
+import { CLICKHOUSE, PRISMA, runQuery, SQLITE } from '@/lib/db';
 import prisma from '@/lib/prisma';
 import type { QueryFilters } from '@/lib/types';
 
@@ -28,14 +28,30 @@ export async function getAttribution(
 ): Promise<AttributionResult> {
   return runQuery({
     [PRISMA]: () => relationalQuery(...args),
+    [SQLITE]: () =>
+      relationalQuery(...args, SQLITE_JSON).then(result => JSON.parse(result as unknown as string)),
     [CLICKHOUSE]: () => clickhouseQuery(...args),
   });
 }
+
+const POSTGRES_JSON = {
+  rows: (name: string) =>
+    `coalesce((select json_agg(dim_row order by dim_row.value desc) from ${name} dim_row), '[]'::json)`,
+  total: '(select row_to_json(total_row) from total total_row)',
+};
+
+// SQLite cannot turn a whole row into JSON, so the columns are listed.
+const SQLITE_JSON = {
+  rows: (name: string) =>
+    `json((select json_group_array(json_object('name', name, 'value', value)) from (select * from ${name} order by value desc)))`,
+  total: `json((select json_object('pageviews', pageviews, 'visitors', visitors, 'visits', visits) from total))`,
+};
 
 async function relationalQuery(
   websiteId: string,
   parameters: AttributionParameters,
   filters: QueryFilters,
+  json = POSTGRES_JSON,
 ): Promise<AttributionResult> {
   const { model, type } = parameters;
   const { rawQuery, parseFilters } = prisma;
@@ -173,7 +189,7 @@ async function relationalQuery(
         and website_event.${column} = {{step}}
         ${filterQuery}`;
   const jsonDimensions = dimensions
-    .map(([name]) => `        '${name}', coalesce((select json_agg(dim_row order by dim_row.value desc) from ${name} dim_row), '[]'::json)`)
+    .map(([name]) => `        '${name}', ${json.rows(name)}`)
     .join(',\n');
   const query = `
     ${eventQuery}
@@ -183,7 +199,7 @@ async function relationalQuery(
     )
     select json_build_object(
 ${jsonDimensions},
-        'total', (select row_to_json(total_row) from total total_row)
+        'total', ${json.total}
     ) as result`;
 
   return rawQuery(query, queryParams).then(result => result?.[0]?.result);

@@ -18,6 +18,7 @@ vi.mock('@/lib/clickhouse', () => ({
 
 vi.mock('@/lib/db', () => ({
   PRISMA: 'prisma',
+  SQLITE: 'sqlite',
   CLICKHOUSE: 'clickhouse',
   runQuery: (queries: Record<string, () => unknown>) => queries.prisma(),
 }));

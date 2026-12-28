@@ -2,8 +2,9 @@ import { addDays, format, parseISO } from 'date-fns';
 import { formatInTimeZone } from 'date-fns-tz';
 import clickhouse from '@/lib/clickhouse';
 import { EVENT_TYPE } from '@/lib/constants';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
+import { CLICKHOUSE, PRISMA, runQuery, SQLITE } from '@/lib/db';
 import prisma from '@/lib/prisma';
+import { getFormattedDateSQL, getLocalTimeSQL } from '@/lib/sqlite';
 
 const FUNCTION_NAME = 'getWebsiteListCharts';
 const DEFAULT_TIMEZONE = 'UTC';
@@ -41,6 +42,11 @@ export async function getWebsiteListCharts(
   return runQuery({
     [PRISMA]: async () => {
       const points = await relationalQuery(websiteIds, startDate, endDate, timezone, eventType);
+
+      return formatResults({ points, websiteIds, startDate, endDate, timezone });
+    },
+    [SQLITE]: async () => {
+      const points = await sqliteQuery(websiteIds, startDate, endDate, timezone, eventType);
 
       return formatResults({ points, websiteIds, startDate, endDate, timezone });
     },
@@ -99,6 +105,47 @@ async function relationalQuery(
     ) as events
     group by grouping sets (("websiteId", x), ("websiteId"))
     order by 1, 2
+    `,
+    { websiteIds, startDate, endDate },
+    FUNCTION_NAME,
+  );
+}
+
+// SQLite has no GROUPING SETS, so the totals are a second select.
+async function sqliteQuery(
+  websiteIds: string[],
+  startDate: Date,
+  endDate: Date,
+  timezone: string,
+  eventType?: number,
+): Promise<WebsiteListChartPoint[]> {
+  const { rawQuery } = prisma;
+  const eventTypeQuery =
+    eventType != null
+      ? `and website_event.event_type = ${eventType}`
+      : `and website_event.event_type NOT IN (${EVENT_TYPE.customEvent}, ${EVENT_TYPE.performance})`;
+  const bucket = BUCKET_HOURS * 60 * 60 * 1000;
+  const localTime = getLocalTimeSQL('website_event.created_at', timezone);
+
+  return rawQuery(
+    `
+    with events as (
+      select
+        website_event.website_id as "websiteId",
+        ${getFormattedDateSQL(`(${localTime} / ${bucket} * ${bucket})`, '%Y-%m-%d %H:00:00')} as x,
+        website_event.session_id
+      from website_event
+      where website_event.website_id = any({{websiteIds}}::uuid[])
+        ${eventTypeQuery}
+        and website_event.created_at between {{startDate}} and {{endDate}}
+    )
+    select "websiteId", x, count(distinct session_id) as y
+    from events
+    group by "websiteId", x
+    union all
+    select "websiteId", null as x, count(distinct session_id) as y
+    from events
+    group by "websiteId"
     `,
     { websiteIds, startDate, endDate },
     FUNCTION_NAME,

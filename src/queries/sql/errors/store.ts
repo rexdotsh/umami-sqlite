@@ -1,5 +1,6 @@
 import type { Prisma } from '@/generated/prisma/client';
 import clickhouse from '@/lib/clickhouse';
+import { isSqlite } from '@/lib/db';
 import { normalizeError } from '@/lib/errors/normalize';
 import type { ErrorPayload } from '@/lib/errors/schema';
 import prisma from '@/lib/prisma';
@@ -20,6 +21,9 @@ export async function consumeErrorQuota(websiteId: string) {
   );
   return Number(rows[0].count) <= limit;
 }
+
+// Same as createMany with skipDuplicates, which Prisma does not support on SQLite.
+const skipDuplicate = <T>(create: T, where: any) => ({ create, where, update: {} });
 
 export async function saveError(
   payload: ErrorPayload,
@@ -46,7 +50,19 @@ export async function saveError(
     os: (context.os || '').slice(0, 50),
     device: (context.device || '').slice(0, 50),
   };
-  if (!clickhouse.enabled) {
+  if (isSqlite() && !clickhouse.enabled) {
+    const { id, websiteId } = event;
+
+    await prisma.transaction([
+      prisma.client.errorIssue.upsert(skipDuplicate(issue, { id: issueId })),
+      prisma.client.errorEvent.upsert(
+        skipDuplicate(
+          { ...event, frames: event.frames.map(frame => ({ ...frame })) },
+          { websiteId_id: { websiteId, id } },
+        ),
+      ),
+    ]);
+  } else if (!clickhouse.enabled) {
     await prisma.transaction(async (tx: Prisma.TransactionClient) => {
       // INSERT ON CONFLICT handles simultaneous first occurrences without an
       // ORM read-before-create race, and preserves existing workflow state.
@@ -59,7 +75,11 @@ export async function saveError(
   } else {
     // State exists before the event becomes visible. An interrupted dual write can
     // leave an empty issue; list queries only include issues with retained events.
-    await prisma.client.errorIssue.createMany({ data: [issue], skipDuplicates: true });
+    if (isSqlite()) {
+      await prisma.client.errorIssue.upsert(skipDuplicate(issue, { id: issueId }));
+    } else {
+      await prisma.client.errorIssue.createMany({ data: [issue], skipDuplicates: true });
+    }
     const { rawQuery, insert } = clickhouse;
     const existing = await rawQuery<any[]>(
       'select event_id from error_event final where website_id = {websiteId:UUID} and event_id = {eventId:UUID} limit 1',
