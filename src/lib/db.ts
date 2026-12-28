@@ -1,8 +1,12 @@
 export const PRISMA = 'prisma';
 export const POSTGRESQL = 'postgresql';
+export const SQLITE = 'sqlite';
 export const CLICKHOUSE = 'clickhouse';
 export const KAFKA = 'kafka';
 export const KAFKA_PRODUCER = 'kafka-producer';
+
+// Local file, Turso and self-hosted libSQL servers
+const SQLITE_PROTOCOLS = ['file', 'libsql', 'http', 'https'];
 
 // Fixes issue with converting bigint values
 (BigInt.prototype as unknown as { toJSON(): number }).toJSON = function () {
@@ -16,11 +20,19 @@ export function getDatabaseType(url = process.env.DATABASE_URL) {
     return POSTGRESQL;
   }
 
+  if (SQLITE_PROTOCOLS.includes(type)) {
+    return SQLITE;
+  }
+
   return type;
 }
 
+export function isSqlite() {
+  return getDatabaseType() === SQLITE;
+}
+
 export function isRelationalOnly() {
-  return !process.env.CLICKHOUSE_URL && getDatabaseType() === POSTGRESQL;
+  return !process.env.CLICKHOUSE_URL && [POSTGRESQL, SQLITE].includes(getDatabaseType());
 }
 
 export async function runQuery(queries: any) {
@@ -36,6 +48,10 @@ export async function runQuery(queries: any) {
 
   if (db === POSTGRESQL) {
     return queries[PRISMA]();
+  }
+
+  if (db === SQLITE) {
+    return (queries[SQLITE] ?? queries[PRISMA])();
   }
 }
 

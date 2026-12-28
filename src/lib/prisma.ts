@@ -2,6 +2,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { readReplicas } from '@prisma/extension-read-replicas';
 import debug from 'debug';
 import { PrismaClient } from '@/generated/prisma/client';
+import { PrismaClient as SqliteClient } from '@/generated/prisma-sqlite/client/client';
 import {
   DATA_TYPE,
   DEFAULT_PAGE_SIZE,
@@ -9,7 +10,9 @@ import {
   OPERATORS,
   SESSION_COLUMNS,
 } from './constants';
+import { isSqlite } from './db';
 import { filtersObjectToArray } from './params';
+import * as sqlite from './sqlite';
 import type { Operator, PropertyFilter, QueryFilters, QueryOptions } from './types';
 
 const log = debug('umami:prisma');
@@ -736,6 +739,13 @@ async function executeRawQuery(
     log('PARAMETERS:\n', data);
     log('NAME:\n', name);
   }
+
+  if (isSqlite()) {
+    return sqlite.rawQuery(sql, data, (query, params) =>
+      client.$queryRawUnsafe(query, ...params),
+    );
+  }
+
   const params = [];
   const schema = getSchema();
 
@@ -846,7 +856,8 @@ function getSearchParameters(query: string, filters: Record<string, any>[]) {
         typeof value === 'string'
           ? {
               [value]: query,
-              mode: 'insensitive',
+              // SQLite has no mode option; its LIKE already ignores case.
+              ...(!isSqlite() && { mode: 'insensitive' }),
             }
           : parseFilter(value),
     };
@@ -884,6 +895,22 @@ function getClient() {
 
   if (!url) {
     throw new Error('DATABASE_URL is not set.');
+  }
+
+  if (isSqlite()) {
+    const sqliteClient = new SqliteClient({
+      adapter: sqlite.createAdapter(url),
+      errorFormat: 'pretty',
+      ...(logQuery ? PRISMA_LOG_OPTIONS : {}),
+    }) as unknown as PrismaClient;
+
+    if (logQuery) {
+      sqliteClient.$on('query' as never, log);
+    }
+
+    log('Prisma initialized (SQLite)');
+    globalThis[PRISMA] ??= sqliteClient;
+    return sqliteClient;
   }
 
   const schema = getSchema();
@@ -951,4 +978,5 @@ export default {
   parseFilters,
   rawQuery,
   writeRawQuery,
+  ...(isSqlite() ? sqlite.dialect : {}),
 };
