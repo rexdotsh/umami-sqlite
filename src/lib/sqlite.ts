@@ -318,17 +318,26 @@ export function splitPages<T>(rows: T[], getSize: (row: T) => number): T[][] {
 // ---------------------------------------------------------------------------
 
 const DAY = 86_400_000;
-const FIRST_YEAR = 1970;
-const FUTURE_YEARS = 10;
+// Range of the timestamps that the collect endpoint accepts (32-bit seconds).
+const EVENT_YEARS = Array.from({ length: 2038 - 1970 + 1 }, (_, index) => 1970 + index);
+// Before standard time, offsets are constant.
+const FIRST_OFFSET_YEAR = 1800;
 
 interface OffsetPeriod {
   start: number;
   offset: number;
 }
 
+const offsetFormatters = new Map<string, (time: number) => number>();
 const offsetPeriods = new Map<string, OffsetPeriod[]>();
 
 function getOffsetFormatter(timezone: string) {
+  const cached = offsetFormatters.get(timezone);
+
+  if (cached) {
+    return cached;
+  }
+
   const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone: timezone,
     hourCycle: 'h23',
@@ -340,7 +349,7 @@ function getOffsetFormatter(timezone: string) {
     second: 'numeric',
   });
 
-  return (time: number) => {
+  const getOffset = (time: number) => {
     const parts: Record<string, number> = {};
 
     for (const { type, value } of formatter.formatToParts(time)) {
@@ -352,24 +361,34 @@ function getOffsetFormatter(timezone: string) {
       time
     );
   };
+
+  offsetFormatters.set(timezone, getOffset);
+
+  return getOffset;
 }
 
-/** Every UTC offset the timezone has used since 1970 and will use in the coming years. */
-export function getOffsetPeriods(timezone: string): OffsetPeriod[] {
-  const cached = offsetPeriods.get(timezone);
+/** The UTC offsets a timezone uses in a year, the first one from the start of the year. */
+function getYearPeriods(timezone: string, year: number): OffsetPeriod[] {
+  const key = `${timezone} ${year}`;
+  const cached = offsetPeriods.get(key);
 
   if (cached) {
     return cached;
   }
 
   const getOffset = getOffsetFormatter(timezone);
-  const end = Date.UTC(new Date().getUTCFullYear() + FUTURE_YEARS, 0, 1);
-  let time = Date.UTC(FIRST_YEAR, 0, 1);
+  let time = new Date(0).setUTCFullYear(year);
+
+  if (year < FIRST_OFFSET_YEAR) {
+    return [{ start: time, offset: getOffset(Date.UTC(FIRST_OFFSET_YEAR, 0, 1)) }];
+  }
+
+  const end = Date.UTC(year + 1, 0, 1);
   const periods = [{ start: time, offset: getOffset(time) }];
 
   // Weekly steps, because some offsets only last a few weeks (e.g. Ramadan in Morocco).
   for (; time < end; time += 7 * DAY) {
-    const next = time + 7 * DAY;
+    const next = Math.min(time + 7 * DAY, end - 1000);
     let { offset } = periods[periods.length - 1];
 
     if (getOffset(next) !== offset) {
@@ -391,9 +410,16 @@ export function getOffsetPeriods(timezone: string): OffsetPeriod[] {
     }
   }
 
-  offsetPeriods.set(timezone, periods);
+  offsetPeriods.set(key, periods);
 
   return periods;
+}
+
+/** The UTC offsets a timezone uses in the given years, in ascending order. */
+export function getOffsetPeriods(timezone: string, years: number[]): OffsetPeriod[] {
+  return years
+    .flatMap(year => getYearPeriods(timezone, year))
+    .filter(({ offset }, index, periods) => offset !== periods[index - 1]?.offset);
 }
 
 /**
@@ -402,19 +428,36 @@ export function getOffsetPeriods(timezone: string): OffsetPeriod[] {
  * SQLite has no timezone database, so the offsets come from the runtime's (Intl) and are inlined as
  * a CASE. Each row gets the offset in effect at its own instant, which keeps buckets correct across
  * DST changes. The current period is tested first, so recent rows match right away.
+ *
+ * Dates in event and session data can be of any year, so those are looked up before the query runs
+ * (see `resolveDateValues`).
  */
-export function getLocalTimeSQL(field: string, timezone?: string, now = Date.now()): string {
+export function getLocalTimeSQL(
+  field: string,
+  timezone?: string,
+  years?: number[],
+  now = Date.now(),
+): string {
   if (!timezone || timezone.toLowerCase() === 'utc') {
     return field;
   }
 
-  const periods = getOffsetPeriods(timezone);
+  if (!years && /\bdate_value$/.test(field)) {
+    getOffsetFormatter(timezone); // Throws if the timezone does not exist.
+
+    return `local_time(${field}, '${timezone}')`;
+  }
+
+  const periods = getOffsetPeriods(timezone, years ?? EVENT_YEARS);
 
   if (periods.length === 1) {
     return `(${field} + ${periods[0].offset})`;
   }
 
-  const current = periods.findLastIndex(({ start }) => start <= now);
+  const current = Math.max(
+    periods.findLastIndex(({ start }) => start <= now),
+    0,
+  );
   const past = periods.slice(1, current + 1).reverse();
   const future = periods.slice(current + 1);
   const whens = past.map(({ start, offset }) => `when ${field} >= ${start} then ${offset}`);
@@ -851,6 +894,32 @@ async function getRegexMatches(
   return matches.filter((page, index) => index === 0 || page.length);
 }
 
+/** Inlines the timezone offsets for the years that occur in the event or session data. */
+async function resolveDateValues(sql: string, data: Record<string, any>, run: RunQuery) {
+  if (!LOCAL_TIME.test(sql)) {
+    return sql;
+  }
+
+  const tables = [...new Set(sql.match(/\b(?:event|session)_data\b/g))];
+  const rows = await run(
+    tables
+      .map(
+        table => `select cast(strftime('%Y', date_value / 1000.0, 'unixepoch') as integer) as year
+          from ${table} where website_id = ? and date_value is not null`,
+      )
+      .join(' union ')
+      .concat(' order by year'),
+    tables.map(() => normalizeValue('websiteId', data.websiteId)),
+  );
+  const years = rows.map(({ year }) => Number(year));
+
+  return sql.replace(new RegExp(LOCAL_TIME, 'g'), (_, field, timezone) =>
+    years.length ? getLocalTimeSQL(field, timezone, years) : field,
+  );
+}
+
+const LOCAL_TIME = /\blocal_time\(([\w.]+), '([^']+)'\)/;
+
 // ---------------------------------------------------------------------------
 // Execution
 // ---------------------------------------------------------------------------
@@ -878,7 +947,7 @@ function decodeRow(row: Record<string, any>, decoders: CompiledQuery['decoders']
 export async function rawQuery(sql: string, data: Record<string, any>, run: RunQuery) {
   const resolved = await resolveRegexFilters(sql, data, run);
   const { sql: query, params, decoders } = compileQuery(resolved.sql, resolved.data);
-  const rows = await run(query, params);
+  const rows = await run(await resolveDateValues(query, data, run), params);
 
   return rows.map(row => decodeRow(row, decoders));
 }

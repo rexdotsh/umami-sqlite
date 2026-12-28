@@ -127,6 +127,64 @@ describe('date buckets', () => {
     expect(await bucket('2026-03-08T07:00:00Z')).toBe('2026-03-08T03:00:00Z');
   });
 
+  test('dates in event and session data can be of any year', async () => {
+    const dates = [
+      '0001-01-01T00:00:00Z',
+      '1850-06-01T12:00:00Z',
+      '1944-07-01T12:00:00Z', // war time, UTC-4
+      '1965-01-15T03:00:00Z',
+      '1965-07-15T03:00:00Z',
+      '2037-07-15T03:00:00Z',
+      '2061-07-15T03:00:00Z',
+      '9999-12-31T23:59:59Z',
+    ];
+    const websiteId = '00000000-0000-4000-8000-0000000000aa';
+
+    for (const [index, date] of dates.entries()) {
+      await db.execute({
+        sql: `insert into event_data
+          (event_data_id, website_id, website_event_id, data_key, data_type, date_value)
+          values (?, ?, 'e', 'k', 4, ?)`,
+        args: [`date${index}`, websiteId, Date.parse(date)],
+      });
+    }
+
+    const rows = await query(
+      `select ${dialect.getDateStringSQL('event_data.date_value', 'second', 'America/New_York')} as t
+       from event_data where website_id = {{websiteId::uuid}} order by date_value`,
+      { websiteId },
+    );
+
+    expect(rows.map(({ t }) => t)).toEqual([
+      '0000-12-31T19:03:58Z', // local mean time, as in PostgreSQL
+      '1850-06-01T07:03:58Z',
+      '1944-07-01T08:00:00Z',
+      '1965-01-14T22:00:00Z',
+      '1965-07-14T23:00:00Z',
+      '2037-07-14T23:00:00Z',
+      '2061-07-14T23:00:00Z',
+      '9999-12-31T18:59:59Z',
+    ]);
+
+    const filtered = await query(
+      `select date_value from event_data where website_id = {{websiteId::uuid}}
+       and (date_value at time zone {{timezone}})::date = {{day::date}}`,
+      { websiteId, timezone: 'America/New_York', day: '1965-07-14' },
+    );
+
+    expect(filtered).toHaveLength(1);
+  });
+
+  test('every timestamp the collect endpoint accepts is covered', async () => {
+    const time = Date.parse('2037-07-15T03:00:00Z');
+    const [{ t }] = await query(
+      `select ${dialect.getDateStringSQL('created_at', 'second', 'America/New_York')} as t
+       from (select ${time} as created_at)`,
+    );
+
+    expect(t).toBe('2037-07-14T23:00:00Z');
+  });
+
   test('reject an unknown timezone', () => {
     expect(() => dialect.getDateSQL('t', 'day', "UTC'; drop table user; --")).toThrow(RangeError);
   });
