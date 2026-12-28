@@ -503,6 +503,25 @@ describe('migrations', () => {
     expect(await query(`select name from sqlite_master where name = 'a'`)).toEqual([]);
   });
 
+  // The comparison with the schema below cannot see this, because it has to ignore the defaults.
+  test('dates default to integer epoch milliseconds', async () => {
+    const columns = await query(
+      `select m.name || '.' || c.name as name, c.dflt_value as value
+       from sqlite_master m join pragma_table_info(m.name) c
+       where m.type = 'table' and m.name != '_prisma_migrations'
+         and c.type = 'DATETIME' and c.dflt_value is not null`,
+    );
+
+    expect(columns.length).toBeGreaterThan(15);
+
+    for (const { name, value } of columns) {
+      const [row] = await query(`select typeof(v) as type, v from (select ${value} as v)`);
+
+      expect(row, name).toEqual({ type: 'integer', v: expect.any(Number) });
+      expect(Math.abs(row.v - Date.now()), name).toBeLessThan(10_000);
+    }
+  });
+
   test('match prisma/schema.prisma', () => {
     // Exits with an error and prints the missing SQL when they differ.
     execFileSync(process.execPath, ['scripts/sqlite/diff.js'], { stdio: 'pipe' });
