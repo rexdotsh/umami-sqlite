@@ -30,6 +30,8 @@ const REGEX_TIMEOUT = 1000;
 const WRITE_TIMEOUT = 60_000;
 // Transactions queue like other writes, instead of failing when they have not started in 2 seconds.
 export const MAX_WAIT = 2 ** 31 - 1;
+// libsql-server refuses responses over 10 MB and single values over 5 MB.
+const PAGE_BYTES = 4_000_000;
 const DELETE_BATCH = 10_000;
 
 // ---------------------------------------------------------------------------
@@ -290,6 +292,25 @@ export async function purgeWebsiteData(client: any, websiteIds: string[]) {
       );
     }
   }
+}
+
+/** Splits rows into pages that a libSQL server accepts as one response. */
+export function splitPages<T>(rows: T[], getSize: (row: T) => number): T[][] {
+  const pages: T[][] = [];
+  let size = Infinity;
+
+  for (const row of rows) {
+    size += getSize(row);
+
+    if (size > PAGE_BYTES) {
+      pages.push([]);
+      size = getSize(row);
+    }
+
+    pages[pages.length - 1].push(row);
+  }
+
+  return pages;
 }
 
 // ---------------------------------------------------------------------------
@@ -754,22 +775,28 @@ export function filterByRegex(values: string[], pattern: string): string[] {
 /**
  * Turso has no regular expressions on every plan and no custom functions, so regex filters are
  * resolved first: the distinct values of the column are matched here, and the query then filters on
- * the matching ones.
+ * the matching ones. Values are read in pages, and the matches of each page are one parameter.
  */
 async function resolveRegexFilters(sql: string, data: Record<string, any>, run: RunQuery) {
-  const resolved: Record<string, any> = {};
+  const pages: Record<string, string[][]> = {};
 
   for (const [, field, column = field, , name] of sql.matchAll(REGEX_FILTER)) {
-    resolved[`${name}_matches`] ??= await getRegexMatches(column, name, data, run);
+    pages[name] ??= await getRegexMatches(column, name, data, run);
   }
 
+  const matches = Object.entries(pages).flatMap(([name, values]) =>
+    values.map((page, index) => [`${name}_matches_${index}`, page]),
+  );
+
   return {
-    sql: sql.replace(
-      REGEX_FILTER,
-      (_, field, _column, negated, name) =>
-        `${field} ${negated ? 'not ' : ''}${inList(`{{${name}_matches}}`)}`,
-    ),
-    data: { ...data, ...resolved },
+    sql: sql.replace(REGEX_FILTER, (_, field, _column, negated, name) => {
+      const lists = pages[name].map(
+        (_, index) => `select value from json_each({{${name}_matches_${index}::json}})`,
+      );
+
+      return `${field} ${negated ? 'not ' : ''}in (${lists.join(' union all ')})`;
+    }),
+    data: { ...data, ...Object.fromEntries(matches) },
   };
 }
 
@@ -789,19 +816,39 @@ async function getRegexMatches(
 
   const query = alias
     ? `select distinct ${column} as value from ${REGEX_TABLES[alias]}
-       where website_id = {{websiteId}} ${alias === 'session' ? '' : range}`
+       where website_id = {{websiteId}} and ${column} > {{after}}
+         ${alias === 'session' ? '' : range}`
     : ['event_data', 'session_data']
         .map(
           table => `select ${column} as value from ${table}
-            where website_id = {{websiteId}} and data_key = {{${keyName}}}`,
+            where website_id = {{websiteId}} and data_key = {{${keyName}}} and ${column} > {{after}}`,
         )
         .join(' union ');
 
-  const { sql: valuesQuery, params } = compileQuery(query, data);
-  const rows = await run(valuesQuery, params);
-  const values = rows.map(({ value }) => value).filter(value => value !== null);
+  // As many values as fit in a page, counting 50 bytes for what the response adds to each.
+  const pageQuery = `
+    select value, total from (
+      select value,
+        count(*) over () as total,
+        sum(length(cast(value as blob)) + 50) over (order by value) as size
+      from (${query})
+    )
+    where size <= ${PAGE_BYTES}
+    order by value`;
 
-  return filterByRegex(['', ...values], data[name]);
+  const matches = [filterByRegex([''], data[name])];
+
+  for (let after = '', more = true; more; ) {
+    const { sql, params } = compileQuery(pageQuery, { ...data, after });
+    const rows = await run(sql, params);
+    const values = rows.map(({ value }) => value);
+
+    matches.push(filterByRegex(values, data[name]));
+    after = values[values.length - 1];
+    more = rows.length > 0 && rows[0].total > rows.length;
+  }
+
+  return matches.filter((page, index) => index === 0 || page.length);
 }
 
 // ---------------------------------------------------------------------------

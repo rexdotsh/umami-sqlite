@@ -1,0 +1,365 @@
+import fs from 'node:fs';
+import { gzipSync } from 'node:zlib';
+import { createClient } from '@libsql/client';
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { purgeWebsiteData } from '@/lib/sqlite';
+import { migrate } from '../../scripts/sqlite/migrate.js';
+
+// The queries themselves, run against a SQLite file.
+
+const { dir, url } = vi.hoisted(() => {
+  const dir = `${process.env.TMPDIR || '/tmp'}/umami-sqlite-queries-${process.pid}`;
+
+  process.env.DATABASE_URL = `file:${dir}/test.db`;
+  delete process.env.CLICKHOUSE_URL;
+
+  return { dir, url: process.env.DATABASE_URL };
+});
+
+const WEBSITE_ID = '5f0c2a1e-0000-4000-8000-00000000000a';
+const OTHER_ID = '5f0c2a1e-0000-4000-8000-00000000000b';
+const SESSION_ID = '5f0c2a1e-0000-4000-8000-0000000000aa';
+const VISIT_ID = '5f0c2a1e-0000-4000-8000-0000000000bb';
+const EVENT_TABLES = [
+  'session',
+  'session_link',
+  'website_event',
+  'event_data',
+  'session_data',
+  'revenue',
+  'session_replay',
+  'session_replay_saved',
+  'heatmap_event',
+  'error_issue',
+  'error_event',
+  'error_rate_limit',
+];
+
+fs.mkdirSync(dir, { recursive: true });
+
+const db = createClient({ url });
+const select = async (sql: string, ...args: any[]) =>
+  (await db.execute({ sql, args })).rows.map(row => ({ ...row }));
+const count = async (table: string, websiteId = WEBSITE_ID) =>
+  (await select(`select count(*) as n from ${table} where website_id = ?`, websiteId))[0].n;
+
+let prisma: typeof import('@/lib/prisma')['default'];
+let queries: Awaited<ReturnType<typeof loadQueries>>;
+
+// Loaded after DATABASE_URL is set
+async function loadQueries() {
+  const { deleteUser, deleteWebsite, getWebsite, resetWebsite } = await import('@/queries/prisma');
+  const { createSession, getReplayChunks, saveEvent, saveSessionData } = await import(
+    '@/queries/sql'
+  );
+  const { saveError } = await import('@/queries/sql/errors/store');
+
+  return {
+    createSession,
+    deleteUser,
+    deleteWebsite,
+    getReplayChunks,
+    getWebsite,
+    resetWebsite,
+    saveError,
+    saveEvent,
+    saveSessionData,
+  };
+}
+
+beforeAll(async () => {
+  await migrate(db);
+  prisma = (await import('@/lib/prisma')).default;
+  queries = await loadQueries();
+}, 60_000);
+
+beforeEach(async () => {
+  for (const table of [...EVENT_TABLES, 'website']) {
+    await db.execute(`delete from ${table}`);
+  }
+  for (const id of [WEBSITE_ID, OTHER_ID]) {
+    await db.execute({
+      sql: 'insert into website (website_id, name) values (?, ?)',
+      args: [id, id],
+    });
+  }
+});
+
+afterAll(async () => {
+  await prisma.client.$disconnect();
+  db.close();
+  fs.rmSync(dir, { recursive: true });
+});
+
+const saveEvent = (data: Record<string, any> = {}, websiteId = WEBSITE_ID) =>
+  queries.saveEvent({
+    websiteId,
+    sessionId: SESSION_ID,
+    visitId: VISIT_ID,
+    eventType: 2,
+    urlPath: '/',
+    eventName: 'purchase',
+    createdAt: new Date('2026-03-01T10:00:00Z'),
+    ...data,
+  } as any);
+
+describe('values are stored as PostgreSQL stores them', () => {
+  test('decimals are rounded to the scale of their column', async () => {
+    await saveEvent({
+      lcp: 1234.56,
+      cls: 0.12345,
+      eventData: { price: 1.23456, half: 1.00005, revenue: 0.00001, currency: 'USD' },
+    });
+    await queries.saveSessionData({
+      websiteId: WEBSITE_ID,
+      sessionId: SESSION_ID,
+      sessionData: { score: -2.34567 },
+      createdAt: new Date(),
+    });
+
+    expect(await select('select lcp, cls from website_event')).toEqual([
+      { lcp: 1234.6, cls: 0.1235 },
+    ]);
+    expect(
+      await select('select data_key, number_value from event_data where data_type = 2 order by 1'),
+    ).toEqual([
+      { data_key: 'half', number_value: 1.0001 },
+      { data_key: 'price', number_value: 1.2346 },
+      { data_key: 'revenue', number_value: 0 },
+    ]);
+    expect(await select('select number_value from session_data')).toEqual([
+      { number_value: -2.3457 },
+    ]);
+    expect(await select('select revenue from revenue where revenue > 0')).toEqual([]);
+  });
+
+  test('UUIDs are the same in any case, and other values keep theirs', async () => {
+    const eventId = '5f0c2a1e-0000-4000-8000-0000000000cc';
+    const saveError = (id: string) =>
+      queries.saveError(
+        {
+          version: 1,
+          website: WEBSITE_ID.toUpperCase(),
+          eventId: id,
+          timestamp: Date.now(),
+          name: 'Error',
+          message: 'oops',
+          stack: '',
+          handled: false,
+          url: 'https://example.com/',
+          release: '',
+          environment: '',
+          tags: { id: 'KEEP' },
+        },
+        { sessionId: SESSION_ID, visitId: VISIT_ID },
+      );
+
+    await saveError(eventId);
+    await saveError(eventId.toUpperCase());
+
+    expect(await select('select event_id, website_id, tags from error_event')).toEqual([
+      { event_id: eventId, website_id: WEBSITE_ID, tags: '{"id":"KEEP"}' },
+    ]);
+    expect(await queries.getWebsite(WEBSITE_ID.toUpperCase())).toMatchObject({ id: WEBSITE_ID });
+
+    // An identifier chosen by the site, even when it looks like a UUID.
+    await queries.createSession({
+      id: SESSION_ID.toUpperCase(),
+      websiteId: WEBSITE_ID,
+      distinctId: eventId.toUpperCase(),
+    } as any);
+
+    expect(await select('select session_id, distinct_id from session')).toEqual([
+      { session_id: SESSION_ID, distinct_id: eventId.toUpperCase() },
+    ]);
+    expect(
+      await prisma.rawQuery('select 1 as n from session where session_id = any({{ids}}::uuid[])', {
+        ids: [SESSION_ID.toUpperCase()],
+      }),
+    ).toHaveLength(1);
+  });
+});
+
+test('transactions wait for their turn however long the queue is', async () => {
+  const order: string[] = [];
+  const run = (name: string, ms: number) =>
+    prisma.transaction(
+      async (tx: any) => {
+        await tx.website.count();
+        await new Promise(resolve => setTimeout(resolve, ms));
+        order.push(name);
+      },
+      { timeout: 10_000 },
+    );
+
+  // Prisma gives up on a transaction that has not started within 2 seconds by default.
+  await Promise.all([run('first', 2500), run('second', 0)]);
+
+  expect(order).toEqual(['first', 'second']);
+}, 15_000);
+
+describe('deleting a website', () => {
+  // Largest number of rows read by a statement of a transaction.
+  async function getRowsRead(callback: () => Promise<any>) {
+    const transaction = await db.transaction('read');
+    const execute = vi.spyOn(Object.getPrototypeOf(transaction), 'execute');
+
+    transaction.close();
+    await callback();
+
+    const results = await Promise.all(execute.mock.results.map(({ value }) => value));
+
+    execute.mockRestore();
+    expect(results.length).toBeGreaterThan(0);
+
+    return Math.max(...results.map(({ rows }) => rows.length));
+  }
+
+  beforeEach(async () => {
+    for (const websiteId of [WEBSITE_ID, OTHER_ID]) {
+      for (const [index, table] of EVENT_TABLES.entries()) {
+        for (let i = 0; i < 5; i++) {
+          const columns = (
+            await select(
+              `select name, type, "notnull", dflt_value from pragma_table_info(?)`,
+              table,
+            )
+          )
+            .filter(({ notnull, dflt_value }) => notnull && dflt_value === null)
+            .map(({ name, type }) => [
+              name,
+              name === 'website_id'
+                ? websiteId
+                : type === 'TEXT'
+                  ? `${websiteId}-${index}-${i}`
+                  : i,
+            ]);
+
+          await db.execute({
+            sql: `insert or ignore into ${table} (${columns.map(([name]) => name)})
+              values (${columns.map(() => '?')})`,
+            args: columns.map(([, value]) => value) as any[],
+          });
+        }
+      }
+    }
+    // Belongs to an event of the website, but its own website_id is wrong.
+    await db.execute({
+      sql: `insert into event_data (event_data_id, website_id, website_event_id, data_key, data_type)
+        select 'drifted', 'x', event_id, 'k', 1 from website_event where website_id = ? limit 1`,
+      args: [WEBSITE_ID],
+    });
+  });
+
+  test.each(['resetWebsite', 'deleteWebsite'] as const)(
+    '%s removes its data without reading it',
+    async name => {
+      const rows = await getRowsRead(() => queries[name](WEBSITE_ID));
+
+      for (const table of EVENT_TABLES) {
+        expect(await count(table), table).toBe(0);
+        expect(await count(table, OTHER_ID), table).toBeGreaterThan(0);
+      }
+
+      expect(await count('event_data', 'x')).toBe(0);
+      expect(await count('website')).toBe(name === 'resetWebsite' ? 1 : 0);
+      expect(rows).toBeLessThanOrEqual(1);
+    },
+  );
+
+  test('a large website is deleted in batches', async () => {
+    await db.execute({
+      sql: `with recursive n(i) as (select 1 union all select i + 1 from n where i < 25000)
+        insert into website_event (event_id, website_id, session_id, visit_id, url_path)
+        select 'large' || i, ?, 's', 'v', '/' from n`,
+      args: [WEBSITE_ID],
+    });
+
+    const counts: number[] = [];
+
+    await purgeWebsiteData(
+      {
+        $executeRawUnsafe: async (sql: string, ...params: any[]) => {
+          counts.push(await prisma.client.$executeRawUnsafe(sql, ...params));
+
+          return counts[counts.length - 1];
+        },
+      },
+      [WEBSITE_ID],
+    );
+
+    for (const table of EVENT_TABLES) {
+      expect(await count(table), table).toBe(0);
+      expect(await count(table, OTHER_ID), table).toBeGreaterThan(0);
+    }
+    expect(await count('event_data', 'x')).toBe(0);
+    expect(Math.max(...counts)).toBe(10_000);
+  });
+
+  test('deleteUser removes the data of their websites without reading it', async () => {
+    const userId = '5f0c2a1e-0000-4000-8000-0000000000dd';
+
+    await db.execute({
+      sql: `insert into "user" (user_id, username, password, role) values (?, 'bob', '', 'user')`,
+      args: [userId],
+    });
+    await db.execute({
+      sql: 'update website set user_id = ? where website_id = ?',
+      args: [userId, WEBSITE_ID],
+    });
+
+    const rows = await getRowsRead(() => queries.deleteUser(userId));
+
+    expect(await select(`select * from "user" where username = 'bob'`)).toEqual([]);
+    for (const table of [...EVENT_TABLES, 'website']) {
+      expect(await count(table), table).toBe(0);
+      expect(await count(table, OTHER_ID), table).toBeGreaterThan(0);
+    }
+    expect(rows).toBeLessThanOrEqual(1);
+  });
+});
+
+test('a long replay is read in pages', async () => {
+  // Prisma checks for the ArrayBuffer of Node.js, which jsdom replaces.
+  const [{ buffer }] = await select(`select x'00' as buffer`);
+
+  vi.stubGlobal('ArrayBuffer', buffer.constructor);
+
+  const events = (index: number) => [{ type: 3, timestamp: index }];
+  const padding = Buffer.alloc(900_000); // Trailing zeros are ignored by gunzip.
+
+  for (let index = 0; index < 12; index++) {
+    await db.execute({
+      sql: `insert into session_replay (replay_id, website_id, session_id, visit_id, chunk_index,
+          events, event_count, started_at, ended_at)
+        values (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      args: [
+        `replay${index}`,
+        WEBSITE_ID,
+        SESSION_ID,
+        VISIT_ID,
+        11 - index,
+        Buffer.concat([gzipSync(JSON.stringify(events(11 - index))), padding]),
+        index,
+        index,
+      ],
+    });
+  }
+
+  const execute = vi.spyOn(Object.getPrototypeOf(db), 'execute');
+  const chunks = await queries.getReplayChunks(WEBSITE_ID, VISIT_ID, { endChunkIndex: 10 });
+  const results = await Promise.all(execute.mock.results.map(({ value }) => value));
+
+  execute.mockRestore();
+  vi.unstubAllGlobals();
+
+  expect(chunks.map(({ chunkIndex }) => chunkIndex)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  expect(chunks[3]).toMatchObject({ events: events(3), sessionId: SESSION_ID });
+  expect(chunks[3].startedAt).toBeInstanceOf(Date);
+
+  const sizes = results.map(({ rows }) =>
+    rows.reduce((size: number, row: any) => size + (row.events?.byteLength ?? 0), 0),
+  );
+
+  expect(Math.max(...sizes)).toBeLessThan(5_000_000);
+});

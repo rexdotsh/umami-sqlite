@@ -175,6 +175,45 @@ describe('filters', () => {
     ).toHaveLength(3);
   });
 
+  test('regular expression candidates are read in pages', async () => {
+    const websiteId = '00000000-0000-4000-8000-0000000000bb';
+    const paths = Array.from(
+      { length: 30 },
+      (_, i) => `/${String(i).padStart(2, '0')}${'x'.repeat(400_000)}`,
+    );
+
+    for (const [index, path] of paths.entries()) {
+      await db.execute({
+        sql: `insert into website_event
+          (event_id, website_id, session_id, visit_id, created_at, url_path)
+          values (?, ?, 's', 'v', 1, ?)`,
+        args: [`page${index}`, websiteId, path],
+      });
+    }
+
+    const responses: number[] = [];
+    const bound: number[] = [];
+    const rows = await rawQuery(
+      `select url_path from website_event
+       where website_event.website_id = {{websiteId::uuid}} and website_event.url_path ~* {{value}}`,
+      { websiteId, value: '^/[012]' },
+      async (sql, params) => {
+        const result = await run(sql, params);
+
+        responses.push(result.reduce((size, row) => size + (row.value?.length ?? 0), 0));
+        bound.push(...params.map(param => String(param).length));
+
+        return result;
+      },
+    );
+
+    expect(rows).toHaveLength(30);
+    // libsql-server refuses responses over 10 MB and values over 5 MB.
+    expect(Math.max(...responses)).toBeLessThan(5_000_000);
+    expect(Math.max(...bound)).toBeLessThan(5_000_000);
+    expect(responses.length).toBeGreaterThan(3);
+  });
+
   test('a regular expression that backtracks forever is stopped', () => {
     expect(() => filterByRegex([`${'a'.repeat(50)}!`], '^(a+)+$')).toThrow(/timed out/);
   });
