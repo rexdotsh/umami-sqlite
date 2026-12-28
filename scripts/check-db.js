@@ -4,6 +4,7 @@ import { execSync } from 'node:child_process';
 import { PrismaPg } from '@prisma/adapter-pg';
 import chalk from 'chalk';
 import { PrismaClient } from '../generated/prisma/client.js';
+import { createSqliteClient, isSqliteUrl, migrate } from './sqlite/migrate.js';
 
 const MIN_VERSION = '9.4.0';
 const MIN_VERSION_NUM = 90400;
@@ -11,6 +12,16 @@ const MIN_VERSION_NUM = 90400;
 if (process.env.SKIP_DB_CHECK) {
   console.log('Skipping database check.');
   process.exit(0);
+}
+
+if (isSqliteUrl(process.env.DATABASE_URL)) {
+  try {
+    await checkSqlite();
+    process.exit(0);
+  } catch (e) {
+    error(e.message);
+    process.exit(1);
+  }
 }
 
 const url = new URL(process.env.DATABASE_URL);
@@ -28,6 +39,29 @@ function success(msg) {
 
 function error(msg) {
   console.log(chalk.redBright(`✗ ${msg}`));
+}
+
+async function checkSqlite() {
+  success('DATABASE_URL is defined.');
+
+  const client = createSqliteClient();
+
+  await client.execute('SELECT 1').catch(e => {
+    throw new Error(`Unable to connect to the database: ${e.message}`);
+  });
+
+  success('Database connection successful.');
+
+  if (!process.env.SKIP_DB_MIGRATION) {
+    const names = await migrate(client);
+
+    console.log(
+      names.length ? `Applied migrations: ${names.join(', ')}` : 'No pending migrations.',
+    );
+    success('Database is up to date.');
+  }
+
+  client.close();
 }
 
 async function checkEnv() {
