@@ -109,7 +109,7 @@ DATABASE_URL=http://localhost:8080
 
 Tables and the **admin** user are created on the first build or container start, and later migrations are applied the same way. To run them by hand, use `pnpm db:migrate:sqlite`.
 
-With Docker, this stores the database in a volume. Set `DATABASE_URL` and `DATABASE_AUTH_TOKEN` in `.env` to use Turso instead:
+With Docker, this stores the database in a volume. Set `APP_SECRET` in `.env` first, and `TWO_FACTOR_ENCRYPTION_KEY` for two-factor authentication. To use Turso instead, also set `DATABASE_URL` and `DATABASE_AUTH_TOKEN`:
 
 ```bash
 docker compose -f docker-compose.sqlite.yml up -d
@@ -119,6 +119,8 @@ Good to know:
 
 - SQLite has one writer at a time, so tracking throughput depends on the round trip to the database. Host Umami close to your Turso region.
 - Large reports are slower than on PostgreSQL. With a local file, a running report also blocks other requests.
+- A remote write without an answer after 60 seconds fails and is logged, but not sent again, because it may have been saved.
+- Resetting or deleting a website with a lot of data takes a while (about 30 seconds for 200,000 events) and slows down tracking meanwhile. If it fails halfway, run it again.
 - Regular expression filters use JavaScript syntax, and case-insensitive search only ignores case for ASCII letters.
 - There is no tool to move existing data from PostgreSQL. `DATABASE_REPLICA_URL` is ignored.
 
