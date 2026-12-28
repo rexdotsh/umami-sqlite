@@ -5,6 +5,7 @@ import { isSqlite } from '@/lib/db';
 import prisma, { getSchema } from '@/lib/prisma';
 import redis from '@/lib/redis';
 import { sanitizeSortFilters } from '@/lib/sort';
+import { deleteWebsiteData, purgeWebsiteData } from '@/lib/sqlite';
 import type { PageResult, QueryFilters } from '@/lib/types';
 
 const WEBSITE_SORT_FIELDS = ['name', 'domain', 'createdAt'] as const;
@@ -19,6 +20,14 @@ export type WebsiteListItem = Website & {
 };
 
 async function deleteWebsiteDependentData(tx: any, websiteId: string) {
+  if (isSqlite()) {
+    for (const operation of deleteWebsiteData(tx, [websiteId])) {
+      await operation;
+    }
+
+    return;
+  }
+
   await tx.sessionReplaySaved.deleteMany({
     where: { websiteId },
   });
@@ -60,12 +69,7 @@ async function deleteWebsiteDependentData(tx: any, websiteId: string) {
   }
 
   await tx.$executeRawUnsafe(
-    isSqlite()
-      ? `
-      delete from event_data
-      where website_event_id in (select event_id from website_event where website_id = ?)
     `
-      : `
       delete from event_data
       using website_event
       where event_data.website_event_id = website_event.event_id
@@ -273,6 +277,10 @@ export async function transferWebsite(
 export async function resetWebsite(websiteId: string) {
   const { transaction } = prisma;
 
+  if (isSqlite()) {
+    await purgeWebsiteData(prisma.client, [websiteId]);
+  }
+
   return transaction(
     async tx => {
       await deleteWebsiteDependentData(tx, websiteId);
@@ -301,6 +309,10 @@ export async function resetWebsite(websiteId: string) {
 export async function deleteWebsite(websiteId: string) {
   const { transaction } = prisma;
   const cloudMode = !!process.env.CLOUD_MODE;
+
+  if (isSqlite()) {
+    await purgeWebsiteData(prisma.client, [websiteId]);
+  }
 
   return transaction(
     async tx => {

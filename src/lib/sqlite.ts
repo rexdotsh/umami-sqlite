@@ -30,6 +30,7 @@ const REGEX_TIMEOUT = 1000;
 const WRITE_TIMEOUT = 60_000;
 // Transactions queue like other writes, instead of failing when they have not started in 2 seconds.
 export const MAX_WAIT = 2 ** 31 - 1;
+const DELETE_BATCH = 10_000;
 
 // ---------------------------------------------------------------------------
 // Connection
@@ -227,6 +228,68 @@ export function normalizeClient(client: PrismaClient) {
       },
     },
   });
+}
+
+// Children first
+const WEBSITE_TABLES = [
+  'session_replay_saved',
+  'session_replay',
+  'heatmap_event',
+  'revenue',
+  'error_event',
+  'error_issue',
+  'error_rate_limit',
+  'event_data',
+  'session_data',
+  'session_link',
+  'website_event',
+  'session',
+];
+
+const IN_WEBSITES = 'website_id in (select value from json_each(?))';
+
+const bindIds = (ids: string[]) => JSON.stringify(ids).toLowerCase();
+
+/**
+ * Deletes everything collected for the websites, as operations for a transaction.
+ *
+ * Prisma emulates relations, so `deleteMany` first reads the id of every event and session. That is
+ * more than a libSQL server returns for a large website.
+ */
+export function deleteWebsiteData(client: any, websiteIds: string[]) {
+  return WEBSITE_TABLES.map(table =>
+    client.$executeRawUnsafe(`delete from ${table} where ${IN_WEBSITES}`, bindIds(websiteIds)),
+  );
+}
+
+/**
+ * Deletes most of it before that transaction, in batches that let other writes through in between.
+ * Millions of index entries have to go, which takes a libSQL server half a minute for 200,000 events.
+ * When this fails halfway the website still exists, and deleting it again continues.
+ */
+export async function purgeWebsiteData(client: any, websiteIds: string[]) {
+  const batches = WEBSITE_TABLES.map(
+    table => `select rowid from ${table} where ${IN_WEBSITES} limit ${DELETE_BATCH}`,
+  );
+
+  // Also event data whose own website_id is not that of its event.
+  batches.unshift(
+    `select event_data.rowid from website_event
+     cross join event_data on event_data.website_event_id = website_event.event_id
+     where website_event.${IN_WEBSITES} limit ${DELETE_BATCH}`,
+  );
+
+  for (const [index, batch] of batches.entries()) {
+    const table = index === 0 ? 'event_data' : WEBSITE_TABLES[index - 1];
+    let count = DELETE_BATCH;
+
+    while (count === DELETE_BATCH) {
+      count = await client.$executeRawUnsafe(
+        `delete from ${table} where rowid in (${batch})`,
+        bindIds(websiteIds),
+      );
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
