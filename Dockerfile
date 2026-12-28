@@ -2,6 +2,8 @@ ARG NODE_IMAGE_VERSION="22.23.5-alpine"
 ARG PNPM_VERSION="12.3.4"
 # Keep in sync with the prisma/@prisma/* versions in package.json
 ARG PRISMA_VERSION="7.10.0"
+# Keep in sync with @libsql/client in package.json
+ARG LIBSQL_VERSION="0.17.4"
 
 # Install dependencies only when needed
 FROM node:${NODE_IMAGE_VERSION} AS deps
@@ -51,6 +53,7 @@ WORKDIR /app
 ARG NODE_OPTIONS
 ARG PNPM_VERSION
 ARG PRISMA_VERSION
+ARG LIBSQL_VERSION
 
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -78,7 +81,8 @@ RUN printf "allowBuilds:\n  '@prisma/engines': true\n  prisma: false\nverifyDeps
 RUN pnpm add npm-run-all dotenv chalk semver \
     prisma@${PRISMA_VERSION} \
     @prisma/client@${PRISMA_VERSION} \
-    @prisma/adapter-pg@${PRISMA_VERSION}
+    @prisma/adapter-pg@${PRISMA_VERSION} \
+    @libsql/client@${LIBSQL_VERSION}
 
 # Assert the @prisma/engines postinstall actually downloaded the engine
 # binaries. If pnpm blocked the build script (e.g. allowBuilds not honored by
@@ -97,6 +101,9 @@ COPY --from=builder /app/generated ./generated
 # https://nextjs.org/docs/advanced-features/output-file-tracing
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+
+# For a SQLite database file (DATABASE_URL=file:/app/data/umami.db)
+RUN mkdir data && chown nextjs:nodejs data
 
 USER nextjs
 
