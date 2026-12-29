@@ -106,6 +106,25 @@ const saveEvent = (data: Record<string, any> = {}, websiteId = WEBSITE_ID) =>
     ...data,
   } as any);
 
+const saveError = (eventId: string, website = WEBSITE_ID) =>
+  queries.saveError(
+    {
+      version: 1,
+      website,
+      eventId,
+      timestamp: Date.now(),
+      name: 'Error',
+      message: 'oops',
+      stack: '',
+      handled: false,
+      url: 'https://example.com/',
+      release: '',
+      environment: '',
+      tags: { id: 'KEEP' },
+    },
+    { sessionId: SESSION_ID, visitId: VISIT_ID },
+  );
+
 describe('values are stored as PostgreSQL stores them', () => {
   test('decimals are rounded to the scale of their column', async () => {
     await saveEvent({
@@ -153,27 +172,9 @@ describe('values are stored as PostgreSQL stores them', () => {
 
   test('UUIDs are the same in any case, and other values keep theirs', async () => {
     const eventId = '5f0c2a1e-0000-4000-8000-0000000000cc';
-    const saveError = (id: string) =>
-      queries.saveError(
-        {
-          version: 1,
-          website: WEBSITE_ID.toUpperCase(),
-          eventId: id,
-          timestamp: Date.now(),
-          name: 'Error',
-          message: 'oops',
-          stack: '',
-          handled: false,
-          url: 'https://example.com/',
-          release: '',
-          environment: '',
-          tags: { id: 'KEEP' },
-        },
-        { sessionId: SESSION_ID, visitId: VISIT_ID },
-      );
 
-    await saveError(eventId);
-    await saveError(eventId.toUpperCase());
+    await saveError(eventId, WEBSITE_ID.toUpperCase());
+    await saveError(eventId.toUpperCase(), WEBSITE_ID.toUpperCase());
 
     expect(await select('select event_id, website_id, tags from error_event')).toEqual([
       { event_id: eventId, website_id: WEBSITE_ID, tags: '{"id":"KEEP"}' },
@@ -196,6 +197,25 @@ describe('values are stored as PostgreSQL stores them', () => {
       }),
     ).toHaveLength(1);
   });
+});
+
+test('an error is added to the issue it belongs to, whatever id that has', async () => {
+  // Issue ids used to be derived from the website id as it was sent, e.g. in uppercase.
+  const issueId = '5f0c2a1e-0000-4000-8000-0000000000ff';
+
+  await saveError('5f0c2a1e-0000-4000-8000-0000000000c1');
+  await db.execute({
+    sql: `update error_issue set issue_id = ?, status = 'ignored'`,
+    args: [issueId],
+  });
+
+  expect(await saveError('5f0c2a1e-0000-4000-8000-0000000000c2')).toMatchObject({ issueId });
+  expect(await select('select issue_id, status from error_issue')).toEqual([
+    { issue_id: issueId, status: 'ignored' },
+  ]);
+  expect(await select('select event_id from error_event where issue_id = ?', issueId)).toEqual([
+    { event_id: '5f0c2a1e-0000-4000-8000-0000000000c2' },
+  ]);
 });
 
 test('transactions wait for their turn however long the queue is', async () => {

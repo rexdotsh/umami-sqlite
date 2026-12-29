@@ -29,7 +29,19 @@ export async function saveError(
   payload: ErrorPayload,
   context: { sessionId: string; visitId: string; browser?: string; os?: string; device?: string },
 ) {
-  const { issueId, fingerprint, ...normalized } = normalizeError(payload);
+  const { issueId: newIssueId, fingerprint, ...normalized } = normalizeError(payload);
+  // An issue can have another id, derived from the same website id in uppercase.
+  const known = await prisma.client.errorIssue.findUnique({
+    where: {
+      websiteId_groupingVersion_fingerprint: {
+        websiteId: payload.website,
+        groupingVersion: 1,
+        fingerprint,
+      },
+    },
+    select: { id: true },
+  });
+  const issueId = known?.id ?? newIssueId;
   const issue = {
     id: issueId,
     websiteId: payload.website,
@@ -54,7 +66,7 @@ export async function saveError(
     const { id, websiteId } = event;
 
     await prisma.transaction([
-      prisma.client.errorIssue.upsert(skipDuplicate(issue, { id: issueId })),
+      ...(known ? [] : [prisma.client.errorIssue.upsert(skipDuplicate(issue, { id: issueId }))]),
       prisma.client.errorEvent.upsert(
         skipDuplicate(
           { ...event, frames: event.frames.map(frame => ({ ...frame })) },
@@ -66,7 +78,9 @@ export async function saveError(
     await prisma.transaction(async (tx: Prisma.TransactionClient) => {
       // INSERT ON CONFLICT handles simultaneous first occurrences without an
       // ORM read-before-create race, and preserves existing workflow state.
-      await tx.errorIssue.createMany({ data: [issue], skipDuplicates: true });
+      if (!known) {
+        await tx.errorIssue.createMany({ data: [issue], skipDuplicates: true });
+      }
       await tx.errorEvent.createMany({
         data: [{ ...event, frames: event.frames.map(frame => ({ ...frame })) }],
         skipDuplicates: true,
@@ -75,9 +89,9 @@ export async function saveError(
   } else {
     // State exists before the event becomes visible. An interrupted dual write can
     // leave an empty issue; list queries only include issues with retained events.
-    if (isSqlite()) {
+    if (!known && isSqlite()) {
       await prisma.client.errorIssue.upsert(skipDuplicate(issue, { id: issueId }));
-    } else {
+    } else if (!known) {
       await prisma.client.errorIssue.createMany({ data: [issue], skipDuplicates: true });
     }
     const { rawQuery, insert } = clickhouse;
