@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { DOMAIN_REGEX } from '@/lib/constants';
-import { pagingParams, searchParams, sortingParams } from '@/lib/schema';
+import { pagingParams, searchParams, sortingParams, uuidParam } from '@/lib/schema';
 
 export const replayConfigInputSchema = z
   .object({
@@ -30,8 +30,8 @@ export const createWebsiteRequestSchema = z
     name: z.string().trim().min(1).max(100),
     domain: z.string().trim().regex(DOMAIN_REGEX).max(500),
     shareId: z.string().max(50).nullable().optional(),
-    teamId: z.uuid().nullable().optional(),
-    id: z.uuid().nullable().optional(),
+    teamId: uuidParam.nullable().optional(),
+    id: uuidParam.nullable().optional(),
   })
   .meta({ id: 'CreateWebsiteRequest' });
 

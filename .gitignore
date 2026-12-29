@@ -28,6 +28,7 @@ next-env.d.ts
 /generated
 /src/generated
 pm2.yml
+/*.db*
 
 # misc
 .DS_Store

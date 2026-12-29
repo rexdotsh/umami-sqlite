@@ -4,7 +4,7 @@ import { EVENT_TYPE } from '@/lib/constants';
 import { parseDateRange } from '@/lib/date';
 import { parseRequest } from '@/lib/request';
 import { json } from '@/lib/response';
-import { timezoneParam } from '@/lib/schema';
+import { timezoneParam, uuidParam } from '@/lib/schema';
 import { canViewPixel } from '@/permissions';
 import { getWebsiteListCharts } from '@/queries/sql';
 
@@ -12,7 +12,7 @@ const schema = z.object({
   ids: z
     .string()
     .transform(value => value.split(',').map(item => item.trim()).filter(Boolean))
-    .pipe(z.array(z.uuid()).min(1).max(20)),
+    .pipe(z.array(uuidParam).min(1).max(20)),
   startAt: z.coerce.number().int().optional(),
   endAt: z.coerce.number().int().optional(),
   timezone: timezoneParam.optional(),

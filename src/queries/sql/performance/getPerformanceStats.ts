@@ -1,6 +1,7 @@
 import clickhouse from '@/lib/clickhouse';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
+import { CLICKHOUSE, PRISMA, runQuery, SQLITE } from '@/lib/db';
 import prisma from '@/lib/prisma';
+import { getPercentileSQL, getRankColumnsSQL } from '@/lib/sqlite';
 import type { QueryFilters } from '@/lib/types';
 
 import type { PerformanceParameters, PerformanceResult } from './getPerformance';
@@ -10,6 +11,7 @@ export async function getPerformanceStats(
 ) {
   return runQuery({
     [PRISMA]: () => relationalQuery(...args),
+    [SQLITE]: () => sqliteQuery(...args),
     [CLICKHOUSE]: () => clickhouseQuery(...args),
   });
 }
@@ -86,6 +88,64 @@ async function relationalQuery(
   };
 
   return summary;
+}
+
+async function sqliteQuery(
+  websiteId: string,
+  parameters: PerformanceParameters,
+  filters: QueryFilters,
+): Promise<PerformanceResult['summary']> {
+  const { startDate, endDate, metric = 'lcp' } = parameters;
+  const { rawQuery, parseFilters } = prisma;
+  const { filterQuery, joinSessionQuery, cohortQuery, queryParams } = parseFilters({
+    ...filters,
+    websiteId,
+  });
+  const metrics = ['lcp', 'inp', 'cls', 'fcp', 'ttfb'] as const;
+
+  const rows: { name: string; p50: number; p75: number; p95: number; count: number }[] =
+    await rawQuery(
+      `
+    with events as (
+      select ${metrics.map(name => `website_event.${name}`).join(', ')}
+      from website_event
+      ${cohortQuery}
+      ${joinSessionQuery}
+      where website_event.website_id = {{websiteId::uuid}}
+        and website_event.event_type = 5
+        and website_event.created_at between {{startDate}} and {{endDate}}
+        ${filterQuery}
+    )
+    select
+      name,
+      ${getPercentileSQL(0.5)} as p50,
+      ${getPercentileSQL(0.75)} as p75,
+      ${getPercentileSQL(0.95)} as p95,
+      count(value) as count
+    from (
+      ${metrics
+        .map(name => `select '${name}' as name, ${getRankColumnsSQL(name)} from events`)
+        .join('\n      union all ')}
+    ) ranked
+    group by name
+    `,
+      { ...queryParams, startDate, endDate },
+    );
+
+  const getSummary = (name: string) => {
+    const row = rows.find(row => row.name === name);
+
+    return { p50: row?.p50 || 0, p75: row?.p75 || 0, p95: row?.p95 || 0 };
+  };
+
+  return {
+    lcp: getSummary('lcp'),
+    inp: getSummary('inp'),
+    cls: getSummary('cls'),
+    fcp: getSummary('fcp'),
+    ttfb: getSummary('ttfb'),
+    count: rows.find(row => row.name === metric)?.count || 0,
+  };
 }
 
 async function clickhouseQuery(

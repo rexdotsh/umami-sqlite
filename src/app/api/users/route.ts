@@ -4,13 +4,13 @@ import { uuid } from '@/lib/crypto';
 import { hashPassword } from '@/lib/password';
 import { parseRequest } from '@/lib/request';
 import { badRequest, json, unauthorized } from '@/lib/response';
-import { userRoleParam } from '@/lib/schema';
+import { userRoleParam, uuidParam } from '@/lib/schema';
 import { canCreateUser } from '@/permissions';
 import { createUser, getUserByUsername } from '@/queries/prisma';
 
 export async function POST(request: Request) {
   const schema = z.object({
-    id: z.uuid().optional(),
+    id: uuidParam.optional(),
     username: z.string().max(255),
     password: z.string().min(8).max(255),
     role: userRoleParam,

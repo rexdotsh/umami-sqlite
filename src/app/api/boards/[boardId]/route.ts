@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { BOARD_TYPES, normalizeBoardType } from '@/lib/boards';
+import { BOARD_TYPES, lowercaseEntityIds, normalizeBoardType } from '@/lib/boards';
 import type { BoardParameters } from '@/lib/types';
 import { parseRequest } from '@/lib/request';
 import { badRequest, json, ok, serverError, unauthorized } from '@/lib/response';
@@ -44,7 +44,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ boa
       .optional(),
     name: z.string().max(200).optional(),
     description: z.string().max(500).optional(),
-    parameters: z.object({}).passthrough().optional(),
+    parameters: z.object({}).passthrough().transform(lowercaseEntityIds).optional(),
   });
 
   const { auth, body, error } = await parseRequest(request, schema);

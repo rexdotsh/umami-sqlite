@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { getQueryFilters, parseRequest } from '@/lib/request';
 import { badRequest, json, unauthorized } from '@/lib/response';
-import { pagingParams, searchParams, teamRoleParam } from '@/lib/schema';
+import { pagingParams, searchParams, teamRoleParam, uuidParam } from '@/lib/schema';
 import { canUpdateTeam, canViewTeam } from '@/permissions';
 import { createTeamUser, getTeamUser, getTeamUsers } from '@/queries/prisma';
 
@@ -53,7 +53,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ team
 
 export async function POST(request: Request, { params }: { params: Promise<{ teamId: string }> }) {
   const schema = z.object({
-    userId: z.uuid(),
+    userId: uuidParam,
     role: teamRoleParam,
   });
 

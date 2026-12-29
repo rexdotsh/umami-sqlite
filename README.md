@@ -28,7 +28,7 @@ A detailed getting started guide can be found at [umami.is/docs](https://umami.i
 ### Requirements
 
 - A server with Node.js version 20.19+ (22 LTS recommended).
-- A PostgreSQL database version v12.14+.
+- A PostgreSQL database version v12.14+, or [SQLite / Turso](#-using-sqlite-or-turso).
 
 ### Get the source code and install packages
 
@@ -88,6 +88,43 @@ Docker compose (Runs Umami with a PostgreSQL database):
 ```bash
 docker compose up -d
 ```
+
+---
+
+## 🪶 Using SQLite or Turso
+
+`DATABASE_URL` selects the database. Everything else works the same as with PostgreSQL.
+
+```bash
+# Local file
+DATABASE_URL=file:./umami.db
+
+# Turso
+DATABASE_URL=libsql://my-db-my-org.turso.io
+DATABASE_AUTH_TOKEN=token  # or TURSO_AUTH_TOKEN
+
+# Self-hosted libSQL server
+DATABASE_URL=http://localhost:8080
+```
+
+Tables and the **admin** user are created on the first build or container start, and later migrations are applied the same way. To run them by hand, use `pnpm db:migrate:sqlite`.
+
+With Docker, this stores the database in a volume. Set `APP_SECRET` in `.env` first, and `TWO_FACTOR_ENCRYPTION_KEY` for two-factor authentication. To use Turso instead, also set `DATABASE_URL` and `DATABASE_AUTH_TOKEN`:
+
+```bash
+docker compose -f docker-compose.sqlite.yml up -d
+```
+
+Good to know:
+
+- SQLite has one writer at a time, so tracking throughput depends on the round trip to the database. Host Umami close to your Turso region.
+- Large reports are slower than on PostgreSQL. With a local file, a running report also blocks other requests.
+- A remote write without an answer after 60 seconds fails and is logged, but not sent again, because it may have been saved.
+- Resetting or deleting a website with a lot of data takes a while (about 30 seconds for 200,000 events) and slows down tracking meanwhile. If it fails halfway, run it again.
+- Regular expression filters use JavaScript syntax, and case-insensitive search only ignores case for ASCII letters.
+- There is no tool to move existing data from PostgreSQL. If you import rows yourself, write all UUIDs in lowercase. `DATABASE_REPLICA_URL` is ignored.
+
+After changing `prisma/schema.prisma`, create the matching migration with `node scripts/sqlite/diff.js > prisma/sqlite/migrations/<name>/migration.sql`.
 
 ---
 

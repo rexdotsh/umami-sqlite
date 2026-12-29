@@ -1,5 +1,6 @@
 import type { Prisma } from '@/generated/prisma/client';
 import clickhouse from '@/lib/clickhouse';
+import { isSqlite } from '@/lib/db';
 import { normalizeError } from '@/lib/errors/normalize';
 import type { ErrorPayload } from '@/lib/errors/schema';
 import prisma from '@/lib/prisma';
@@ -21,11 +22,26 @@ export async function consumeErrorQuota(websiteId: string) {
   return Number(rows[0].count) <= limit;
 }
 
+// Same as createMany with skipDuplicates, which Prisma does not support on SQLite.
+const skipDuplicate = <T>(create: T, where: any) => ({ create, where, update: {} });
+
 export async function saveError(
   payload: ErrorPayload,
   context: { sessionId: string; visitId: string; browser?: string; os?: string; device?: string },
 ) {
-  const { issueId, fingerprint, ...normalized } = normalizeError(payload);
+  const { issueId: newIssueId, fingerprint, ...normalized } = normalizeError(payload);
+  // An issue can have another id, derived from the same website id in uppercase.
+  const known = await prisma.client.errorIssue.findUnique({
+    where: {
+      websiteId_groupingVersion_fingerprint: {
+        websiteId: payload.website,
+        groupingVersion: 1,
+        fingerprint,
+      },
+    },
+    select: { id: true },
+  });
+  const issueId = known?.id ?? newIssueId;
   const issue = {
     id: issueId,
     websiteId: payload.website,
@@ -46,11 +62,25 @@ export async function saveError(
     os: (context.os || '').slice(0, 50),
     device: (context.device || '').slice(0, 50),
   };
-  if (!clickhouse.enabled) {
+  if (isSqlite() && !clickhouse.enabled) {
+    const { id, websiteId } = event;
+
+    await prisma.transaction([
+      ...(known ? [] : [prisma.client.errorIssue.upsert(skipDuplicate(issue, { id: issueId }))]),
+      prisma.client.errorEvent.upsert(
+        skipDuplicate(
+          { ...event, frames: event.frames.map(frame => ({ ...frame })) },
+          { websiteId_id: { websiteId, id } },
+        ),
+      ),
+    ]);
+  } else if (!clickhouse.enabled) {
     await prisma.transaction(async (tx: Prisma.TransactionClient) => {
       // INSERT ON CONFLICT handles simultaneous first occurrences without an
       // ORM read-before-create race, and preserves existing workflow state.
-      await tx.errorIssue.createMany({ data: [issue], skipDuplicates: true });
+      if (!known) {
+        await tx.errorIssue.createMany({ data: [issue], skipDuplicates: true });
+      }
       await tx.errorEvent.createMany({
         data: [{ ...event, frames: event.frames.map(frame => ({ ...frame })) }],
         skipDuplicates: true,
@@ -59,7 +89,11 @@ export async function saveError(
   } else {
     // State exists before the event becomes visible. An interrupted dual write can
     // leave an empty issue; list queries only include issues with retained events.
-    await prisma.client.errorIssue.createMany({ data: [issue], skipDuplicates: true });
+    if (!known && isSqlite()) {
+      await prisma.client.errorIssue.upsert(skipDuplicate(issue, { id: issueId }));
+    } else if (!known) {
+      await prisma.client.errorIssue.createMany({ data: [issue], skipDuplicates: true });
+    }
     const { rawQuery, insert } = clickhouse;
     const existing = await rawQuery<any[]>(
       'select event_id from error_event final where website_id = {websiteId:UUID} and event_id = {eventId:UUID} limit 1',

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { errorCollectionSchema } from '@/lib/errors/schema';
-import { anyObjectParam, unixTimestampParam, urlOrPathParam } from '@/lib/schema';
+import { anyObjectParam, unixTimestampParam, urlOrPathParam, uuidParam } from '@/lib/schema';
 
 // Reject strings whose first character is a spreadsheet formula trigger to
 // prevent CSV formula injection in analytics exports (defense-in-depth).
@@ -82,9 +82,9 @@ function isRevenueOutOfRange(data?: Record<string, any>) {
 }
 
 const payloadSchema = z.object({
-  website: z.uuid().optional(),
-  link: z.uuid().optional(),
-  pixel: z.uuid().optional(),
+  website: uuidParam.optional(),
+  link: uuidParam.optional(),
+  pixel: uuidParam.optional(),
   data: dataParam.optional(),
   hostname: hostnameParam.optional(),
   language: z.string().optional(),

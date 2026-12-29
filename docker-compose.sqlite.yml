@@ -1,0 +1,26 @@
+---
+services:
+  umami:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      # Set DATABASE_URL and one of the tokens in .env to use Turso, e.g. DATABASE_URL=libsql://my-db-my-org.turso.io
+      DATABASE_URL: ${DATABASE_URL:-file:/app/data/umami.db}
+      DATABASE_AUTH_TOKEN: ${DATABASE_AUTH_TOKEN:-}
+      TURSO_AUTH_TOKEN: ${TURSO_AUTH_TOKEN:-}
+      # Generate with: openssl rand -hex 32
+      APP_SECRET: ${APP_SECRET:?Set APP_SECRET in your .env file}
+      # Required for two-factor authentication, generate with: openssl rand -hex 32
+      TWO_FACTOR_ENCRYPTION_KEY: ${TWO_FACTOR_ENCRYPTION_KEY:-}
+    volumes:
+      - umami-data:/app/data
+    init: true
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "curl http://localhost:3000/api/heartbeat"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+volumes:
+  umami-data:

@@ -3,7 +3,7 @@ import { uuid } from '@/lib/crypto';
 import { isEntityIdInUse } from '@/lib/entity';
 import { getQueryFilters, parseRequest } from '@/lib/request';
 import { badRequest, json, unauthorized } from '@/lib/response';
-import { pagingParams, searchParams, sortingParams } from '@/lib/schema';
+import { pagingParams, searchParams, sortingParams, uuidParam } from '@/lib/schema';
 import { canCreateTeamWebsite, canCreateWebsite } from '@/permissions';
 import { createPixel, getUserPixels } from '@/queries/prisma';
 
@@ -32,7 +32,7 @@ export async function POST(request: Request) {
     name: z.string().max(100),
     slug: z.string().min(8).max(100),
     teamId: z.string().nullable().optional(),
-    id: z.uuid().nullable().optional(),
+    id: uuidParam.nullable().optional(),
   });
 
   const { auth, body, error } = await parseRequest(request, schema);

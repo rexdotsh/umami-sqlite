@@ -26,6 +26,15 @@ describe('getDatabaseType', () => {
     expect(db.getDatabaseType('postgresql://user:pass@localhost:5432/umami')).toBe('postgresql');
   });
 
+  test.each([
+    'file:./umami.db',
+    'libsql://umami-org.turso.io',
+    'https://umami-org.turso.io',
+    'http://localhost:8080',
+  ])('returns sqlite for %s', url => {
+    expect(db.getDatabaseType(url)).toBe('sqlite');
+  });
+
   test('returns the raw scheme for other databases', () => {
     expect(db.getDatabaseType('mysql://user:pass@localhost:3306/umami')).toBe('mysql');
   });
@@ -42,6 +51,17 @@ describe('getDatabaseType', () => {
 });
 
 describe('runQuery', () => {
+  test('runs the sqlite query for a SQLite database, or the prisma query without one', async () => {
+    vi.stubEnv('CLICKHOUSE_URL', '');
+    vi.stubEnv('DATABASE_URL', 'file:./umami.db');
+    const prisma = vi.fn().mockResolvedValue('prisma-result');
+    const sqlite = vi.fn().mockResolvedValue('sqlite-result');
+
+    await expect(db.runQuery({ prisma, sqlite })).resolves.toBe('sqlite-result');
+    expect(prisma).not.toHaveBeenCalled();
+    await expect(db.runQuery({ prisma })).resolves.toBe('prisma-result');
+  });
+
   test('runs the clickhouse query when CLICKHOUSE_URL is set', async () => {
     vi.stubEnv('CLICKHOUSE_URL', 'http://localhost:8123');
     const clickhouse = vi.fn().mockResolvedValue('clickhouse-result');

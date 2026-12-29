@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import type { Prisma, Website } from '@/generated/prisma/client';
 import { BOARD_TYPES } from '@/lib/boards';
+import { isSqlite } from '@/lib/db';
 import prisma, { getSchema } from '@/lib/prisma';
 import redis from '@/lib/redis';
 import { sanitizeSortFilters } from '@/lib/sort';
+import { deleteWebsiteData, purgeWebsiteData } from '@/lib/sqlite';
 import type { PageResult, QueryFilters } from '@/lib/types';
 
 const WEBSITE_SORT_FIELDS = ['name', 'domain', 'createdAt'] as const;
@@ -18,6 +20,14 @@ export type WebsiteListItem = Website & {
 };
 
 async function deleteWebsiteDependentData(tx: any, websiteId: string) {
+  if (isSqlite()) {
+    for (const operation of deleteWebsiteData(tx, [websiteId])) {
+      await operation;
+    }
+
+    return;
+  }
+
   await tx.sessionReplaySaved.deleteMany({
     where: { websiteId },
   });
@@ -241,7 +251,10 @@ export async function transferWebsite(
       await tx.board.updateMany({
         where: {
           type: BOARD_TYPES.website,
-          parameters: { path: ['websiteId'], equals: websiteId },
+          parameters: {
+            path: (isSqlite() ? '$.websiteId' : ['websiteId']) as string[],
+            equals: updated.id,
+          },
           ...(current.teamId
             ? { teamId: current.teamId }
             : { userId: current.userId, teamId: null }),
@@ -263,6 +276,10 @@ export async function transferWebsite(
 
 export async function resetWebsite(websiteId: string) {
   const { transaction } = prisma;
+
+  if (isSqlite()) {
+    await purgeWebsiteData(prisma.client, [websiteId]);
+  }
 
   return transaction(
     async tx => {
@@ -292,6 +309,10 @@ export async function resetWebsite(websiteId: string) {
 export async function deleteWebsite(websiteId: string) {
   const { transaction } = prisma;
   const cloudMode = !!process.env.CLOUD_MODE;
+
+  if (isSqlite()) {
+    await purgeWebsiteData(prisma.client, [websiteId]);
+  }
 
   return transaction(
     async tx => {

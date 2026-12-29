@@ -1,7 +1,8 @@
 import clickhouse from '@/lib/clickhouse';
 import { SESSION_COLUMNS } from '@/lib/constants';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
+import { CLICKHOUSE, PRISMA, runQuery, SQLITE } from '@/lib/db';
 import prisma from '@/lib/prisma';
+import { getPercentileSQL, getRankColumnsSQL } from '@/lib/sqlite';
 import type { QueryFilters } from '@/lib/types';
 import type { PerformanceParameters } from './getPerformance';
 
@@ -24,6 +25,7 @@ export async function getPerformanceMetrics(
 ) {
   return runQuery({
     [PRISMA]: () => relationalQuery(...args),
+    [SQLITE]: () => sqliteQuery(...args),
     [CLICKHOUSE]: () => clickhouseQuery(...args),
   });
 }
@@ -59,6 +61,49 @@ async function relationalQuery(
       ${filterQuery}
     group by ${column}
     order by p75 desc
+    ${limit ? `limit ${limit}` : ''}
+    `,
+    { ...queryParams, startDate, endDate },
+  );
+}
+
+async function sqliteQuery(
+  websiteId: string,
+  parameters: PerformanceParameters,
+  filters: QueryFilters,
+  column: string,
+  limit?: number,
+): Promise<PerformanceMetricsData[]> {
+  const { startDate, endDate, metric = 'lcp' } = parameters;
+  const { rawQuery, parseFilters } = prisma;
+  const { filterQuery, joinSessionQuery, cohortQuery, queryParams } = parseFilters(
+    { ...filters, websiteId },
+    { joinSession: SESSION_COLUMNS.includes(column) },
+  );
+
+  return rawQuery(
+    `
+    select
+      name,
+      ${getPercentileSQL(0.5)} as p50,
+      ${getPercentileSQL(0.75)} as p75,
+      ${getPercentileSQL(0.95)} as p95,
+      count(value) as count
+    from (
+      select name, ${getRankColumnsSQL('metric', 'name')}
+      from (
+        select ${column} as name, website_event.${metric} as metric
+        from website_event
+        ${cohortQuery}
+        ${joinSessionQuery}
+        where website_event.website_id = {{websiteId::uuid}}
+          and website_event.event_type = 5
+          and website_event.created_at between {{startDate}} and {{endDate}}
+          ${filterQuery}
+      ) events
+    ) ranked
+    group by name
+    order by p75 desc nulls first
     ${limit ? `limit ${limit}` : ''}
     `,
     { ...queryParams, startDate, endDate },

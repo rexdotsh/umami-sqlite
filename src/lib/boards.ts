@@ -210,6 +210,15 @@ export function getBoardEntityIds(board?: Pick<Board, 'type' | 'parameters'> | P
   };
 }
 
+const ENTITY_ID_KEY = /^(website|pixel|link|entity|report)Id$/;
+
+/** Gives the ids on a board the spelling they have elsewhere, because they are compared as text. */
+export function lowercaseEntityIds(parameters: BoardParameters): BoardParameters {
+  return JSON.parse(JSON.stringify(parameters), (key, value) =>
+    ENTITY_ID_KEY.test(key) && typeof value === 'string' ? value.toLowerCase() : value,
+  );
+}
+
 export function clearBoardEntity(parameters: BoardParameters = {}): BoardParameters {
   const { websiteId, pixelId, linkId, ...rest } = parameters;
 

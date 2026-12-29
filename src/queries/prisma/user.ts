@@ -1,9 +1,11 @@
 import { Prisma } from '@/generated/prisma/client';
 import { ROLES } from '@/lib/constants';
+import { isSqlite } from '@/lib/db';
 import { getRandomChars } from '@/lib/generate';
 import prisma from '@/lib/prisma';
 import redis from '@/lib/redis';
 import { sanitizeSortFilters } from '@/lib/sort';
+import { deleteWebsiteData, purgeWebsiteData } from '@/lib/sqlite';
 import type { PageResult, QueryFilters, Role } from '@/lib/types';
 
 import UserFindManyArgs = Prisma.UserFindManyArgs;
@@ -206,19 +208,27 @@ export async function deleteUser(userId: string) {
     });
   }
 
+  if (isSqlite()) {
+    await purgeWebsiteData(client, websiteIds);
+  }
+
   return transaction([
-    client.eventData.deleteMany({
-      where: { websiteId: { in: websiteIds } },
-    }),
-    client.sessionData.deleteMany({
-      where: { websiteId: { in: websiteIds } },
-    }),
-    client.websiteEvent.deleteMany({
-      where: { websiteId: { in: websiteIds } },
-    }),
-    client.session.deleteMany({
-      where: { websiteId: { in: websiteIds } },
-    }),
+    ...(isSqlite()
+      ? deleteWebsiteData(client, websiteIds)
+      : [
+          client.eventData.deleteMany({
+            where: { websiteId: { in: websiteIds } },
+          }),
+          client.sessionData.deleteMany({
+            where: { websiteId: { in: websiteIds } },
+          }),
+          client.websiteEvent.deleteMany({
+            where: { websiteId: { in: websiteIds } },
+          }),
+          client.session.deleteMany({
+            where: { websiteId: { in: websiteIds } },
+          }),
+        ]),
     client.teamUser.deleteMany({
       where: {
         OR: [
@@ -254,6 +264,8 @@ export async function deleteUser(userId: string) {
         ],
       },
     }),
+    client.segment.deleteMany({ where: { websiteId: { in: websiteIds } } }),
+    client.annotation.deleteMany({ where: { websiteId: { in: websiteIds } } }),
     client.share.deleteMany({ where: { entityId: { in: entityIds } } }),
     client.link.deleteMany({ where: ownedFilter }),
     client.pixel.deleteMany({ where: ownedFilter }),

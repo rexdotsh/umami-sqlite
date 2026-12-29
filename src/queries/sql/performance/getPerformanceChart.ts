@@ -1,6 +1,7 @@
 import clickhouse from '@/lib/clickhouse';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
+import { CLICKHOUSE, PRISMA, runQuery, SQLITE } from '@/lib/db';
 import prisma from '@/lib/prisma';
+import { getPercentileSQL, getRankColumnsSQL } from '@/lib/sqlite';
 import type { QueryFilters } from '@/lib/types';
 
 import type { PerformanceParameters, PerformanceResult } from './getPerformance';
@@ -10,6 +11,7 @@ export async function getPerformanceChart(
 ) {
   return runQuery({
     [PRISMA]: () => relationalQuery(...args),
+    [SQLITE]: () => sqliteQuery(...args),
     [CLICKHOUSE]: () => clickhouseQuery(...args),
   });
 }
@@ -40,6 +42,49 @@ async function relationalQuery(
       and website_event.event_type = 5
       and website_event.created_at between {{startDate}} and {{endDate}}
       ${filterQuery}
+    group by t
+    order by t
+    `,
+    { ...queryParams, startDate, endDate },
+  );
+
+  return { chart };
+}
+
+async function sqliteQuery(
+  websiteId: string,
+  parameters: PerformanceParameters,
+  filters: QueryFilters,
+): Promise<Pick<PerformanceResult, 'chart'>> {
+  const { startDate, endDate, unit = 'day', timezone = 'utc', metric = 'lcp' } = parameters;
+  const { getDateSQL, rawQuery, parseFilters } = prisma;
+  const { filterQuery, joinSessionQuery, cohortQuery, queryParams } = parseFilters({
+    ...filters,
+    websiteId,
+  });
+
+  const chart = await rawQuery(
+    `
+    select
+      t,
+      ${getPercentileSQL(0.5)} as p50,
+      ${getPercentileSQL(0.75)} as p75,
+      ${getPercentileSQL(0.95)} as p95
+    from (
+      select t, ${getRankColumnsSQL('metric', 't')}
+      from (
+        select
+          ${getDateSQL('website_event.created_at', unit, timezone)} as t,
+          website_event.${metric} as metric
+        from website_event
+        ${cohortQuery}
+        ${joinSessionQuery}
+        where website_event.website_id = {{websiteId::uuid}}
+          and website_event.event_type = 5
+          and website_event.created_at between {{startDate}} and {{endDate}}
+          ${filterQuery}
+      ) events
+    ) ranked
     group by t
     order by t
     `,

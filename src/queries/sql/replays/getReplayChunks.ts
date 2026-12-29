@@ -1,7 +1,8 @@
 import { gunzipSync } from 'node:zlib';
 import clickhouse from '@/lib/clickhouse';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
+import { CLICKHOUSE, PRISMA, runQuery, SQLITE } from '@/lib/db';
 import prisma from '@/lib/prisma';
+import { splitPages } from '@/lib/sqlite';
 
 const FUNCTION_NAME = 'getReplayChunks';
 
@@ -18,6 +19,7 @@ export interface ReplayChunk {
 interface GetReplayChunksOptions {
   endAt?: Date;
   endChunkIndex?: number;
+  ids?: string[];
 }
 
 export async function getReplayChunks(
@@ -27,14 +29,39 @@ export async function getReplayChunks(
 ): Promise<ReplayChunk[]> {
   return runQuery({
     [PRISMA]: () => relationalQuery(websiteId, visitId, options),
+    [SQLITE]: () => sqliteQuery(websiteId, visitId, options),
     [CLICKHOUSE]: () => clickhouseQuery(websiteId, visitId, options),
   });
+}
+
+// A long replay does not fit in one response of a libSQL server.
+async function sqliteQuery(
+  websiteId: string,
+  visitId: string,
+  options: GetReplayChunksOptions,
+): Promise<ReplayChunk[]> {
+  const chunks: { id: string; size: number }[] = await prisma.rawQuery(
+    `
+    select replay_id as id, length(events) as size
+    from session_replay
+    where website_id = {{websiteId::uuid}}
+      and visit_id = {{visitId::uuid}}
+    order by chunk_index, replay_id
+    `,
+    { websiteId, visitId },
+    FUNCTION_NAME,
+  );
+  const pages = splitPages(chunks, ({ size }) => size).map(page =>
+    relationalQuery(websiteId, visitId, { ...options, ids: page.map(({ id }) => id) }),
+  );
+
+  return (await Promise.all(pages)).flat();
 }
 
 async function relationalQuery(
   websiteId: string,
   visitId: string,
-  { endAt, endChunkIndex }: GetReplayChunksOptions,
+  { endAt, endChunkIndex, ids }: GetReplayChunksOptions,
 ): Promise<ReplayChunk[]> {
   const { rawQuery } = prisma;
   const endAtFilter = endAt
@@ -48,6 +75,11 @@ async function relationalQuery(
       and chunk_index <= {{endChunkIndex}}
     `
       : '';
+  const idsFilter = ids
+    ? `
+      and replay_id = any({{ids}}::uuid[])
+    `
+    : '';
 
   const chunks: {
     sessionId: string;
@@ -72,9 +104,10 @@ async function relationalQuery(
       and visit_id = {{visitId::uuid}}
       ${endAtFilter}
       ${endChunkFilter}
-    order by chunk_index asc
+      ${idsFilter}
+    order by chunk_index, replay_id
     `,
-    { websiteId, visitId, endAt, endChunkIndex },
+    { websiteId, visitId, endAt, endChunkIndex, ids },
     FUNCTION_NAME,
   );
 

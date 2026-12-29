@@ -19,6 +19,21 @@ function nest(depth: number) {
   return root;
 }
 
+// Session, visit and issue ids are hashes of these, so they need one spelling.
+test('UUIDs are lowercased, and identifiers chosen by the site are not', () => {
+  const id = 'ABCDEF11-1111-4111-8111-111111111111';
+  const lower = id.toLowerCase();
+  const error = { version: 1, eventId: id, timestamp: 1, name: 'E', message: '', url: '/' };
+
+  expect(parse({ website: id, id }).data.payload).toMatchObject({ website: lower, id });
+  expect(parse({ website: undefined, link: id }).data.payload).toMatchObject({ link: lower });
+  expect(parse({ website: undefined, pixel: id }).data.payload).toMatchObject({ pixel: lower });
+  expect(parse({ ...error, website: id }, 'error').data.payload).toMatchObject({
+    website: lower,
+    eventId: lower,
+  });
+});
+
 // Data is written after the event row, so input that would fail on write must be
 // rejected up front instead of producing a 500 and a partial write.
 describe('collectionSchema data', () => {

@@ -1,6 +1,6 @@
 import clickhouse from '@/lib/clickhouse';
 import { FIELD_LENGTH } from '@/lib/constants';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
+import { CLICKHOUSE, PRISMA, runQuery, SQLITE } from '@/lib/db';
 import { truncateString } from '@/lib/format';
 import kafka from '@/lib/kafka';
 import prisma, { getSchema } from '@/lib/prisma';
@@ -94,6 +94,50 @@ async function relationalQuery({
   }) as unknown as Promise<boolean>;
 }
 
+// SQLite runs one write at a time, so checking and claiming in a single statement is atomic.
+async function sqliteQuery({
+  websiteId,
+  sessionId,
+  distinctId,
+  createdAt,
+}: TryClaimAnonymousSessionArgs): Promise<boolean> {
+  const { writeRawQuery } = prisma;
+  const params = {
+    websiteId,
+    sessionId,
+    distinctId: truncateString(distinctId, FIELD_LENGTH.distinctId),
+    createdAt,
+  };
+
+  const claimed = await writeRawQuery(
+    `
+    insert into session_link (website_id, session_id, distinct_id, created_at)
+    select {{websiteId}}, {{sessionId}}, {{distinctId}}, {{createdAt}}
+    where not exists (
+      select 1
+      from session_link
+      where website_id = {{websiteId}}
+        and session_id = {{sessionId}}
+        and distinct_id != {{distinctId}}
+    )
+    and not exists (
+      select 1
+      from session
+      where website_id = {{websiteId}}
+        and session_id = {{sessionId}}
+        and distinct_id not in ('', {{distinctId}})
+    )
+    on conflict (website_id, distinct_id, session_id) do update set
+      distinct_id = excluded.distinct_id
+    returning session_id
+    `,
+    params,
+    FUNCTION_NAME,
+  );
+
+  return claimed.length > 0;
+}
+
 // Long enough to outlive any queued (Kafka) session_link write, after which the
 // ClickHouse check below also sees the claim.
 const CLAIM_TTL_SECONDS = 86400;
@@ -169,6 +213,7 @@ async function clickhouseQuery({
 export function tryClaimAnonymousSession(args: TryClaimAnonymousSessionArgs): Promise<boolean> {
   return runQuery({
     [PRISMA]: () => relationalQuery(args),
+    [SQLITE]: () => sqliteQuery(args),
     [CLICKHOUSE]: () => clickhouseQuery(args),
   });
 }

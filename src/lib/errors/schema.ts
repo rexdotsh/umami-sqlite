@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { uuidParam } from '@/lib/schema';
 
 export const errorStatusSchema = z.enum(['unresolved', 'resolved', 'ignored']);
 export const errorUpdateSchema = z.object({
@@ -6,8 +7,8 @@ export const errorUpdateSchema = z.object({
 });
 export const errorPayloadSchema = z.object({
   version: z.literal(1),
-  website: z.uuid(),
-  eventId: z.uuid(),
+  website: uuidParam,
+  eventId: uuidParam,
   timestamp: z.number().int().positive(),
   name: z.string().min(1).max(200),
   message: z.string().max(2000),

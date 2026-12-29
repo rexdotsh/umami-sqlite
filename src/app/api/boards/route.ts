@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { BOARD_TYPES, normalizeBoardType } from '@/lib/boards';
+import { BOARD_TYPES, lowercaseEntityIds, normalizeBoardType } from '@/lib/boards';
 import { uuid } from '@/lib/crypto';
 import { getQueryFilters, parseRequest } from '@/lib/request';
 import { badRequest, json, unauthorized } from '@/lib/response';
-import { pagingParams, searchParams, sortingParams } from '@/lib/schema';
+import { pagingParams, searchParams, sortingParams, uuidParam } from '@/lib/schema';
 import {
   canCreateTeamWebsite,
   canCreateWebsite,
@@ -39,8 +39,8 @@ export async function POST(request: Request) {
       .or(z.literal('open')),
     name: z.string().max(100),
     description: z.string().max(500).optional(),
-    userId: z.uuid().nullable().optional(),
-    teamId: z.uuid().nullable().optional(),
+    userId: uuidParam.nullable().optional(),
+    teamId: uuidParam.nullable().optional(),
     parameters: z
       .object({
         websiteId: z.uuid().optional(),
@@ -48,6 +48,7 @@ export async function POST(request: Request) {
         linkId: z.uuid().optional(),
       })
       .passthrough()
+      .transform(lowercaseEntityIds)
       .optional(),
   });
 

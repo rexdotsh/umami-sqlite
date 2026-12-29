@@ -1,6 +1,6 @@
 import clickhouse from '@/lib/clickhouse';
 import { BREAKDOWN_FIELDS, EVENT_TYPE, FILTER_COLUMNS } from '@/lib/constants';
-import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
+import { CLICKHOUSE, PRISMA, runQuery, SQLITE } from '@/lib/db';
 import prisma from '@/lib/prisma';
 import { getWildcardMatch } from '@/lib/search';
 import type { QueryFilters } from '@/lib/types';
@@ -135,6 +135,14 @@ export async function getGoalSummary(
         ...args,
         summaryQuery(
           'percentile_disc(0.5) within group (order by floor(extract(epoch from (b.first_at - a.first_at))))',
+        ),
+      ),
+    [SQLITE]: () =>
+      relationalQuery(
+        ...args,
+        summaryQuery(
+          `nth_value(floor(extract(epoch from (b.first_at - a.first_at))), (select (count(*) + 1) / 2 from reached))
+            over (order by b.first_at - a.first_at rows between unbounded preceding and unbounded following)`,
         ),
       ),
     [CLICKHOUSE]: () =>

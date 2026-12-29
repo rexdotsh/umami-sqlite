@@ -69,7 +69,7 @@ async function relationalQuery(websiteId: string, filters: QueryFilters) {
     `
     with paged_events as (
       ${eventQuery}
-      order by created_at desc
+      order by website_event.created_at desc
       limit ${size} offset ${offset}
     ),
     paged_event_data as (

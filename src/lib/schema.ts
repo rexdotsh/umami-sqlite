@@ -2,6 +2,9 @@ import { z } from 'zod';
 import { DATE_PERIODS, isValidTimezone, normalizeTimezone } from '@/lib/date';
 import { DATA_TYPE, FIELD_LENGTH, UNIT_TYPES } from './constants';
 
+// Ids are hashed and compared as text, so they need one spelling.
+export const uuidParam = z.uuid().toLowerCase();
+
 export const timezoneParam = z
   .string()
   .refine((value: string) => isValidTimezone(value), {
@@ -119,8 +122,8 @@ export const filterParams = {
   utmCampaign: z.string().optional(),
   utmContent: z.string().optional(),
   utmTerm: z.string().optional(),
-  segment: z.uuid().optional(),
-  cohort: z.uuid().optional(),
+  segment: uuidParam.optional(),
+  cohort: uuidParam.optional(),
   eventType: z.coerce.number().int().positive().optional(),
   excludeBounce: z.string().optional(),
   match: z.enum(['all', 'any']).optional(),
@@ -360,7 +363,7 @@ export const heatmapReportSchema = z.object({
 });
 
 export const reportBaseSchema = z.object({
-  websiteId: z.uuid(),
+  websiteId: uuidParam,
   type: reportTypeParam,
   name: z.string().max(200),
   description: z.string().max(500).optional(),
@@ -384,7 +387,7 @@ export const reportSchema = reportBaseSchema;
 
 export const reportResultSchema = z.intersection(
   z.object({
-    websiteId: z.uuid(),
+    websiteId: uuidParam,
     filters: z.object({ ...filterParams }).passthrough(),
   }),
   reportTypeSchema,

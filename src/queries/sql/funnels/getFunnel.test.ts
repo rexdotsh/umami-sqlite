@@ -20,6 +20,7 @@ const {
 vi.mock('@/lib/db', () => ({
   CLICKHOUSE: 'clickhouse',
   PRISMA: 'prisma',
+  SQLITE: 'sqlite',
   runQuery: vi.fn((queries: Record<string, () => unknown>) => queries[state.mode]()),
 }));
 
