@@ -136,6 +136,21 @@ describe('values are stored as PostgreSQL stores them', () => {
     expect(await select('select revenue from revenue where revenue > 0')).toEqual([]);
   });
 
+  test('a decimal is shown as it is stored, also when it is almost halfway', async () => {
+    const values = [1.23495, 1.00005, -1.23495, 98.03705, 0.00005, 1234567.89015, 19.99];
+
+    await saveEvent({
+      eventData: Object.fromEntries(values.map((value, index) => [`k${index}`, value])),
+    });
+
+    const rows = await select('select string_value, number_value from event_data');
+
+    expect(rows).toHaveLength(values.length);
+    for (const { string_value, number_value } of rows) {
+      expect(Number(string_value)).toBe(number_value);
+    }
+  });
+
   test('UUIDs are the same in any case, and other values keep theirs', async () => {
     const eventId = '5f0c2a1e-0000-4000-8000-0000000000cc';
     const saveError = (id: string) =>

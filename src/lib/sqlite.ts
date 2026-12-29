@@ -11,7 +11,7 @@
  */
 import { runInNewContext } from 'node:vm';
 import type { Client, Config } from '@libsql/client';
-import { Prisma, type PrismaClient } from '@/generated/prisma-sqlite/client/client';
+import type { PrismaClient } from '@/generated/prisma-sqlite/client/client';
 import nativeTypes from '@/generated/prisma-sqlite/native-types.json';
 
 type AdapterFactory = Extract<
@@ -194,7 +194,8 @@ function normalizeValue(field: string, value: any) {
   }
 
   if (typeof value === 'number' && Object.hasOwn(DECIMAL_SCALES, field)) {
-    return new Prisma.Decimal(value).toDecimalPlaces(DECIMAL_SCALES[field]).toNumber();
+    // As in getStringValue, so that a number is shown and stored alike.
+    return Number(value.toFixed(DECIMAL_SCALES[field]));
   }
 
   return value;
