@@ -421,36 +421,44 @@ test('a long replay is read in pages', async () => {
 
   vi.stubGlobal('ArrayBuffer', buffer.constructor);
 
-  const events = (index: number) => [{ type: 3, timestamp: index }];
+  // Two chunks of the same second share an index.
+  const getIndex = (row: number) => Math.floor((11 - row) / 2);
+  const events = (row: number) => [{ type: 3, timestamp: row }];
   const padding = Buffer.alloc(900_000); // Trailing zeros are ignored by gunzip.
 
-  for (let index = 0; index < 12; index++) {
+  for (let row = 0; row < 12; row++) {
     await db.execute({
       sql: `insert into session_replay (replay_id, website_id, session_id, visit_id, chunk_index,
           events, event_count, started_at, ended_at)
         values (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       args: [
-        `replay${index}`,
+        `replay${String.fromCharCode(97 + ((row * 5) % 12))}`,
         WEBSITE_ID,
         SESSION_ID,
         VISIT_ID,
-        11 - index,
-        Buffer.concat([gzipSync(JSON.stringify(events(11 - index))), padding]),
-        index,
-        index,
+        getIndex(row),
+        Buffer.concat([gzipSync(JSON.stringify(events(row))), padding]),
+        row,
+        row,
       ],
     });
   }
 
   const execute = vi.spyOn(Object.getPrototypeOf(db), 'execute');
-  const chunks = await queries.getReplayChunks(WEBSITE_ID, VISIT_ID, { endChunkIndex: 10 });
+  const chunks = await queries.getReplayChunks(WEBSITE_ID, VISIT_ID, { endChunkIndex: 4 });
   const results = await Promise.all(execute.mock.results.map(({ value }) => value));
 
   execute.mockRestore();
   vi.unstubAllGlobals();
 
-  expect(chunks.map(({ chunkIndex }) => chunkIndex)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-  expect(chunks[3]).toMatchObject({ events: events(3), sessionId: SESSION_ID });
+  const ordered = await select(
+    'select started_at as row from session_replay where chunk_index <= 4 order by chunk_index, replay_id',
+  );
+
+  expect(chunks.map(({ events: [{ timestamp }] }) => timestamp)).toEqual(
+    ordered.map(({ row }) => row),
+  );
+  expect(chunks[3]).toMatchObject({ chunkIndex: 1, sessionId: SESSION_ID });
   expect(chunks[3].startedAt).toBeInstanceOf(Date);
 
   const sizes = results.map(({ rows }) =>

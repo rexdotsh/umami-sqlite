@@ -105,7 +105,7 @@ async function relationalQuery(
       ${endAtFilter}
       ${endChunkFilter}
       ${idsFilter}
-    order by chunk_index asc
+    order by chunk_index, replay_id
     `,
     { websiteId, visitId, endAt, endChunkIndex, ids },
     FUNCTION_NAME,
