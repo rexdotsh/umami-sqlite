@@ -902,18 +902,25 @@ async function resolveDateValues(sql: string, data: Record<string, any>, run: Ru
     return sql;
   }
 
-  const tables = [...new Set(sql.match(/\b(?:event|session)_data\b/g))];
-  const rows = await run(
-    tables
+  // Every query limits event data to its date range, and session data to nothing.
+  const ranges = {
+    event_data:
+      data.startDate && data.endDate ? 'and created_at between {{startDate}} and {{endDate}}' : '',
+    session_data: '',
+  };
+  const { sql: yearQuery, params } = compileQuery(
+    [...new Set(sql.match(/\b(?:event|session)_data\b/g))]
       .map(
-        table => `select cast(strftime('%Y', date_value / 1000.0, 'unixepoch') as integer) as year
-          from ${table} where website_id = ? and date_value is not null`,
+        table => `select distinct
+            cast(strftime('%Y', date_value / 1000.0, 'unixepoch') as integer) as year
+          from ${table}
+          where website_id = {{websiteId::uuid}} and date_value is not null ${ranges[table]}`,
       )
       .join(' union ')
       .concat(' order by year'),
-    tables.map(() => normalizeValue('websiteId', data.websiteId)),
+    data,
   );
-  const years = rows.map(({ year }) => Number(year));
+  const years = (await run(yearQuery, params)).map(({ year }) => Number(year));
 
   return sql.replace(new RegExp(LOCAL_TIME, 'g'), (_, field, timezone) =>
     years.length ? getLocalTimeSQL(field, timezone, years) : field,

@@ -175,6 +175,41 @@ describe('date buckets', () => {
     expect(filtered).toHaveLength(1);
   });
 
+  test('looking up the years reads each one once, and only in the requested range', async () => {
+    const websiteId = '00000000-0000-4000-8000-0000000000cc';
+    const time = Date.parse('2026-03-01T10:00:00Z');
+
+    await db.execute({
+      sql: `with recursive n(i) as (select 1 union all select i + 1 from n where i < 5000)
+        insert into event_data
+          (event_data_id, website_id, website_event_id, data_key, data_type, created_at, date_value)
+        select 'year' || i, ?, 'e', 'k', 4, ${time} + i, ${time} + (i % 3) * ${366 * 24 * HOUR} from n`,
+      args: [websiteId],
+    });
+
+    const lookups: any[][] = [];
+    const getDates = (startDate: Date, endDate: Date) =>
+      rawQuery(
+        `select count(*) as n from event_data where website_id = {{websiteId::uuid}}
+         and created_at between {{startDate}} and {{endDate}}
+         and ${dialect.getDateStringSQL('event_data.date_value', 'second', 'America/New_York')} > ''`,
+        { websiteId, startDate, endDate },
+        async (sql, params) => {
+          const rows = await run(sql, params);
+
+          if ('year' in (rows[0] ?? { year: null })) {
+            lookups.push(rows);
+          }
+
+          return rows;
+        },
+      );
+
+    expect(await getDates(new Date(time), new Date(time + 10_000))).toEqual([{ n: 5000 }]);
+    expect(await getDates(new Date(time + 3), new Date(time + 3))).toEqual([{ n: 1 }]);
+    expect(lookups.map(rows => rows.map(({ year }) => year))).toEqual([[2026, 2027, 2028], [2026]]);
+  });
+
   test('every timestamp the collect endpoint accepts is covered', async () => {
     const time = Date.parse('2037-07-15T03:00:00Z');
     const [{ t }] = await query(
