@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures';
 import { login } from './helpers/auth';
 import { UNKNOWN_UUID } from './helpers/constants';
-import { uniqueName } from './helpers/entities';
+import { createUser, createWebsite, uniqueName } from './helpers/entities';
 
 test.describe('Users', () => {
   test.describe.configure({ mode: 'serial' });
@@ -143,6 +143,32 @@ test.describe('Users', () => {
     expect(response.body.data.map((t: any) => t.id)).toContain(seed.team.id);
     expect(self.status).toBe(200);
     expect(denied.status).toBe(401);
+  });
+
+  test('DELETE /api/users/{userId} deletes their websites with everything on them', async ({
+    admin,
+    api,
+  }) => {
+    const owner = await createUser(admin);
+    const client = api.bearer(await login(api, owner));
+    const website = await createWebsite(client);
+    const base = `/api/websites/${website.id}`;
+    const responses = [
+      await api.post('/api/send', {
+        type: 'event',
+        payload: { website: website.id, url: '/', name: 'spec', data: { plan: 'pro' } },
+      }),
+      await client.post(`${base}/segments`, {
+        type: 'segment',
+        name: 'spec',
+        parameters: { filters: [{ name: 'path', operator: 'eq', value: '/' }] },
+      }),
+      await client.post(`${base}/annotations`, { date: new Date(), note: 'spec' }),
+      await admin.del(`/api/users/${owner.id}`),
+    ];
+
+    expect(responses.map(({ status }) => status)).toEqual([200, 200, 200, 200]);
+    expect((await admin.get(base)).body).toBeNull();
   });
 
   test('DELETE /api/users/{userId} deletes a user', async ({ admin, user, seed }) => {

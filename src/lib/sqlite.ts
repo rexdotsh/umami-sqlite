@@ -29,7 +29,9 @@ const REGEX_TIMEOUT = 1000;
 // is only considered lost well after that.
 const WRITE_TIMEOUT = 60_000;
 // Transactions queue like other writes, instead of failing when they have not started in 2 seconds.
-export const MAX_WAIT = 2 ** 31 - 1;
+// Once started, they get as long as deleting a website does, because deleting a user has already
+// removed the events by then.
+export const TRANSACTION_OPTIONS = { maxWait: 2 ** 31 - 1, timeout: 30_000 };
 // libsql-server refuses responses over 10 MB and single values over 5 MB.
 const PAGE_BYTES = 4_000_000;
 const DELETE_BATCH = 10_000;

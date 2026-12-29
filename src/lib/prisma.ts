@@ -901,7 +901,7 @@ function getClient() {
     const sqliteClient = new SqliteClient({
       adapter: sqlite.createAdapter(url),
       errorFormat: 'pretty',
-      transactionOptions: { maxWait: sqlite.MAX_WAIT },
+      transactionOptions: sqlite.TRANSACTION_OPTIONS,
       ...(logQuery ? PRISMA_LOG_OPTIONS : {}),
     });
 

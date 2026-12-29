@@ -264,6 +264,8 @@ export async function deleteUser(userId: string) {
         ],
       },
     }),
+    client.segment.deleteMany({ where: { websiteId: { in: websiteIds } } }),
+    client.annotation.deleteMany({ where: { websiteId: { in: websiteIds } } }),
     client.share.deleteMany({ where: { entityId: { in: entityIds } } }),
     client.link.deleteMany({ where: ownedFilter }),
     client.pixel.deleteMany({ where: ownedFilter }),

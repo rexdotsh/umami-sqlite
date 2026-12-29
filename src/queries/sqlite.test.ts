@@ -48,7 +48,9 @@ let queries: Awaited<ReturnType<typeof loadQueries>>;
 
 // Loaded after DATABASE_URL is set
 async function loadQueries() {
-  const { deleteUser, deleteWebsite, getWebsite, resetWebsite } = await import('@/queries/prisma');
+  const { deleteTeam, deleteUser, deleteWebsite, getWebsite, resetWebsite } = await import(
+    '@/queries/prisma'
+  );
   const { createSession, getReplayChunks, saveEvent, saveSessionData } = await import(
     '@/queries/sql'
   );
@@ -56,6 +58,7 @@ async function loadQueries() {
 
   return {
     createSession,
+    deleteTeam,
     deleteUser,
     deleteWebsite,
     getReplayChunks,
@@ -215,32 +218,56 @@ describe('deleting a website', () => {
     return Math.max(...results.map(({ rows }) => rows.length));
   }
 
-  beforeEach(async () => {
-    for (const websiteId of [WEBSITE_ID, OTHER_ID]) {
-      for (const [index, table] of EVENT_TABLES.entries()) {
-        for (let i = 0; i < 5; i++) {
-          const columns = (
-            await select(
-              `select name, type, "notnull", dflt_value from pragma_table_info(?)`,
-              table,
-            )
-          )
-            .filter(({ notnull, dflt_value }) => notnull && dflt_value === null)
-            .map(({ name, type }) => [
-              name,
-              name === 'website_id'
-                ? websiteId
-                : type === 'TEXT'
-                  ? `${websiteId}-${index}-${i}`
-                  : i,
-            ]);
+  // Fills in whatever columns a table requires.
+  async function insert(table: string, id: string, values: Record<string, any>) {
+    const columns = await select(
+      'select name, type, "notnull", dflt_value from pragma_table_info(?)',
+      table,
+    );
+    const row = Object.fromEntries(
+      columns
+        .filter(
+          ({ name, notnull, dflt_value }) =>
+            (name as string) in values || (notnull && dflt_value === null),
+        )
+        .map(({ name, type }) => [
+          name,
+          values[name as string] ?? (type === 'TEXT' ? id : id.length),
+        ]),
+    );
 
-          await db.execute({
-            sql: `insert or ignore into ${table} (${columns.map(([name]) => name)})
-              values (${columns.map(() => '?')})`,
-            args: columns.map(([, value]) => value) as any[],
-          });
-        }
+    await db.execute({
+      sql: `insert into "${table}" (${Object.keys(row)}) values (${Object.keys(row).map(() => '?')})`,
+      args: Object.values(row),
+    });
+  }
+
+  // From the schema, so that a new table fails these tests until it is deleted as well.
+  const getTables = async (column: string) =>
+    (
+      await select(
+        `select t.name from sqlite_schema t join pragma_table_info(t.name) c
+         where t.type = 'table' and c.name = ? and t.name not in ('website', 'user', 'team')`,
+        column,
+      )
+    ).map(({ name }) => name as string);
+
+  let websiteTables: string[];
+
+  beforeEach(async () => {
+    websiteTables = await getTables('website_id');
+
+    for (const table of [
+      ...new Set([...websiteTables, ...(await getTables('user_id'))]),
+      'team',
+      'user',
+    ]) {
+      await db.execute(`delete from "${table}"`);
+    }
+
+    for (const websiteId of [WEBSITE_ID, OTHER_ID]) {
+      for (const table of websiteTables) {
+        await insert(table, `${table}-${websiteId}`, { website_id: websiteId });
       }
     }
     // Belongs to an event of the website, but its own website_id is wrong.
@@ -256,9 +283,9 @@ describe('deleting a website', () => {
     async name => {
       const rows = await getRowsRead(() => queries[name](WEBSITE_ID));
 
-      for (const table of EVENT_TABLES) {
+      for (const table of name === 'resetWebsite' ? EVENT_TABLES : websiteTables) {
         expect(await count(table), table).toBe(0);
-        expect(await count(table, OTHER_ID), table).toBeGreaterThan(0);
+        expect(await count(table, OTHER_ID), table).toBe(1);
       }
 
       expect(await count('event_data', 'x')).toBe(0);
@@ -296,28 +323,82 @@ describe('deleting a website', () => {
     expect(Math.max(...counts)).toBe(10_000);
   });
 
-  test('deleteUser removes the data of their websites without reading it', async () => {
+  test('deleteUser and deleteTeam remove everything that belongs to them', async () => {
     const userId = '5f0c2a1e-0000-4000-8000-0000000000dd';
+    const teamId = '5f0c2a1e-0000-4000-8000-0000000000ee';
 
+    await insert('user', userId, { user_id: userId, username: 'bob' });
+    await insert('team', teamId, { team_id: teamId });
+    for (const table of await getTables('user_id')) {
+      const websiteId = websiteTables.includes(table) ? { website_id: WEBSITE_ID } : {};
+
+      await insert(table, `${table}-user`, { ...websiteId, user_id: userId });
+    }
+    for (const table of await getTables('team_id')) {
+      await insert(table, `${table}-team`, {
+        team_id: teamId,
+        user_id: userId,
+        role: 'team-owner',
+      });
+    }
     await db.execute({
-      sql: `insert into "user" (user_id, username, password, role) values (?, 'bob', '', 'user')`,
-      args: [userId],
+      sql: 'update website set user_id = ?, created_by = ? where website_id = ?',
+      args: [userId, userId, WEBSITE_ID],
     });
     await db.execute({
-      sql: 'update website set user_id = ? where website_id = ?',
-      args: [userId, WEBSITE_ID],
+      sql: 'update website set team_id = ?, created_by = ? where website_id = ?',
+      args: [teamId, userId, OTHER_ID],
     });
+
+    await queries.deleteTeam(teamId);
+
+    expect(await select('select website_id from website')).toEqual([{ website_id: WEBSITE_ID }]);
+    for (const table of websiteTables) {
+      expect(await count(table, OTHER_ID), table).toBe(0);
+      expect(await count(table), table).toBeGreaterThan(0);
+    }
+    for (const table of await getTables('team_id')) {
+      expect(await select(`select * from ${table} where team_id = ?`, teamId), table).toEqual([]);
+    }
 
     const rows = await getRowsRead(() => queries.deleteUser(userId));
 
-    expect(await select(`select * from "user" where username = 'bob'`)).toEqual([]);
-    for (const table of [...EVENT_TABLES, 'website']) {
-      expect(await count(table), table).toBe(0);
-      expect(await count(table, OTHER_ID), table).toBeGreaterThan(0);
+    expect(await select('select * from "user"')).toEqual([]);
+    for (const table of await getTables('user_id')) {
+      expect(await select(`select * from ${table} where user_id = ?`, userId), table).toEqual([]);
     }
-    expect(rows).toBeLessThanOrEqual(1);
+    for (const table of [...websiteTables, 'website']) {
+      expect(await count(table), table).toBe(0);
+    }
+    expect(rows).toBeLessThanOrEqual(2);
   });
 });
+
+test('deleteUser completes on a slow database, because events are gone by then', async () => {
+  const userId = '5f0c2a1e-0000-4000-8000-0000000000dd';
+
+  await db.execute({
+    sql: `insert into "user" (user_id, username, password, role) values (?, 'slow', '', 'user')`,
+    args: [userId],
+  });
+
+  const transaction = await db.transaction('read');
+  const prototype = Object.getPrototypeOf(transaction);
+  const { execute } = prototype;
+
+  transaction.close();
+  // Prisma stops a transaction after 5 seconds by default.
+  vi.spyOn(prototype, 'execute').mockImplementationOnce(async function (this: any, ...args: any[]) {
+    await new Promise(resolve => setTimeout(resolve, 5500));
+
+    return execute.apply(this, args);
+  });
+
+  await queries.deleteUser(userId);
+  vi.restoreAllMocks();
+
+  expect(await select(`select * from "user" where username = 'slow'`)).toEqual([]);
+}, 15_000);
 
 test('a long replay is read in pages', async () => {
   // Prisma checks for the ArrayBuffer of Node.js, which jsdom replaces.
