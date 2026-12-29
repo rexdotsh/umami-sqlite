@@ -278,6 +278,27 @@ test.describe('Websites', () => {
     expect(denied.status).toBe(401);
   });
 
+  test('POST /api/websites/{websiteId}/transfer moves its boards when ids have another case', async ({
+    admin,
+    seed,
+  }) => {
+    const board = await admin.post('/api/boards', {
+      type: 'website',
+      name: uniqueName('board'),
+      parameters: { websiteId: websiteId.toUpperCase() },
+    });
+    const url = `/api/websites/${websiteId.toUpperCase()}/transfer`;
+    const toTeam = await admin.post(url, { teamId: teamId.toUpperCase() });
+    const moved = await admin.get(`/api/boards/${board.body.id}`);
+
+    await admin.post(url, { userId: seed.admin.id });
+    await admin.del(`/api/boards/${board.body.id}`);
+
+    expect(board.body.parameters).toEqual({ websiteId });
+    expect(toTeam.body).toMatchObject({ id: websiteId, teamId });
+    expect(moved.body).toMatchObject({ teamId, userId: null });
+  });
+
   test('DELETE /api/websites/{websiteId} deletes a website', async ({ admin, user }) => {
     const denied = await user.del(`/api/websites/${teamWebsiteId}`);
     const response = await admin.del(`/api/websites/${websiteId}`);

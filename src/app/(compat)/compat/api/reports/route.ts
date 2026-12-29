@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { uuid } from '@/lib/crypto';
 import { parseRequest } from '@/lib/request';
 import { json, unauthorized } from '@/lib/response';
-import { pagingParams, reportSchema, reportTypeParam } from '@/lib/schema';
+import { pagingParams, reportSchema, reportTypeParam, uuidParam } from '@/lib/schema';
 import {
   getReportSection,
   canUpdateWebsite,
@@ -13,7 +13,7 @@ import { createReport, getReports } from '@/queries/prisma';
 
 export async function GET(request: Request) {
   const schema = z.object({
-    websiteId: z.uuid(),
+    websiteId: uuidParam,
     type: reportTypeParam.optional(),
     ...pagingParams,
   });

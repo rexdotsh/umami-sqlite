@@ -4,7 +4,7 @@ import { isEntityIdInUse } from '@/lib/entity';
 import { fetchAccount, fetchTeam } from '@/lib/load';
 import { getQueryFilters, parseRequest } from '@/lib/request';
 import { badRequest, forbidden, json, unauthorized } from '@/lib/response';
-import { pagingParams, searchParams, sortingParams } from '@/lib/schema';
+import { pagingParams, searchParams, sortingParams, uuidParam } from '@/lib/schema';
 import { canCreateCloudLinks } from '@/lib/subscription';
 import { isValidLinkUrl } from '@/lib/url';
 import { canCreateTeamWebsite, canCreateWebsite } from '@/permissions';
@@ -41,7 +41,7 @@ export async function POST(request: Request) {
       .refine(url => isValidLinkUrl(url, !!process.env.CLOUD_MODE), { message: 'Invalid URL.' }),
     slug: z.string().min(8).max(100),
     teamId: z.string().nullable().optional(),
-    id: z.uuid().nullable().optional(),
+    id: uuidParam.nullable().optional(),
   });
 
   const { auth, body, error } = await parseRequest(request, schema);

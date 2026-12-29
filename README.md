@@ -122,7 +122,7 @@ Good to know:
 - A remote write without an answer after 60 seconds fails and is logged, but not sent again, because it may have been saved.
 - Resetting or deleting a website with a lot of data takes a while (about 30 seconds for 200,000 events) and slows down tracking meanwhile. If it fails halfway, run it again.
 - Regular expression filters use JavaScript syntax, and case-insensitive search only ignores case for ASCII letters.
-- There is no tool to move existing data from PostgreSQL. `DATABASE_REPLICA_URL` is ignored.
+- There is no tool to move existing data from PostgreSQL. If you import rows yourself, write all UUIDs in lowercase. `DATABASE_REPLICA_URL` is ignored.
 
 After changing `prisma/schema.prisma`, create the matching migration with `node scripts/sqlite/diff.js > prisma/sqlite/migrations/<name>/migration.sql`.
 

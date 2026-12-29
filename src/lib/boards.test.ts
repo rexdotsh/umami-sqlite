@@ -4,7 +4,7 @@ import {
   BOARD_COMPONENT_COMPATIBILITY_MATRIX,
   getSupportedBoardComponentEntityTypes,
 } from './boardComponentCompatibility';
-import { BOARD_ENTITY_TYPES, isBoardComponentSupported } from './boards';
+import { BOARD_ENTITY_TYPES, isBoardComponentSupported, lowercaseEntityIds } from './boards';
 
 test('isBoardComponentSupported allows events chart on website boards', () => {
   expect(isBoardComponentSupported('EventsChart', BOARD_ENTITY_TYPES.website)).toBe(true);
@@ -106,4 +106,30 @@ test('metrics table limits pixel and link boards to overview-page metric types',
     'os',
     'device',
   ]);
+});
+
+test('entity ids in board parameters are lowercased, and nothing else is', () => {
+  const id = 'ABCDEF11-1111-4111-8111-111111111111';
+  const lower = id.toLowerCase();
+  const component = { type: 'Goal', entityType: 'website' as const, title: id };
+
+  expect(
+    lowercaseEntityIds({
+      websiteId: id,
+      rows: [
+        {
+          id,
+          columns: [{ id, component: { ...component, entityId: id, props: { reportId: id } } }],
+        },
+      ],
+    }),
+  ).toEqual({
+    websiteId: lower,
+    rows: [
+      {
+        id,
+        columns: [{ id, component: { ...component, entityId: lower, props: { reportId: lower } } }],
+      },
+    ],
+  });
 });

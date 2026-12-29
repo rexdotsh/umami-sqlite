@@ -5,7 +5,7 @@ import { fetchAccount } from '@/lib/load';
 import redis from '@/lib/redis';
 import { getQueryFilters, parseRequest } from '@/lib/request';
 import { json, unauthorized } from '@/lib/response';
-import { pagingParams, sortingParams } from '@/lib/schema';
+import { pagingParams, sortingParams, uuidParam } from '@/lib/schema';
 import { getCloudTeamLimit } from '@/lib/subscription';
 import { canCreateTeam } from '@/permissions';
 import { createTeam, getUserOwnedTeamCount, getUserTeams } from '@/queries/prisma';
@@ -32,7 +32,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const schema = z.object({
     name: z.string().max(50),
-    ownerId: z.uuid().optional(),
+    ownerId: uuidParam.optional(),
   });
 
   const { auth, body, error } = await parseRequest(request, schema);

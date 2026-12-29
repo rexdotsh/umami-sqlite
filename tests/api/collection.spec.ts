@@ -47,6 +47,20 @@ test.describe('Collection', () => {
     expect(second.body.visitId).toBe(first.body.visitId);
   });
 
+  test('POST /api/send keeps the session when the website id has another case', async ({
+    api,
+    seed,
+  }) => {
+    const first = await api.post('/api/send', pageview(seed.website.id));
+    const second = await api.post('/api/send', pageview(seed.website.id.toUpperCase()), {
+      headers: { [CACHE_HEADER]: first.body.cache },
+    });
+    const third = await api.post('/api/send', pageview(seed.website.id.toUpperCase()));
+
+    expect(second.body.visitId).toBe(first.body.visitId);
+    expect(third.body.sessionId).toBe(first.body.sessionId);
+  });
+
   test('POST /api/send records custom, identify and performance payloads', async ({
     api,
     seed,

@@ -3,6 +3,7 @@ import { fetchAccount, getBillingAccess, getTeamBillingScope } from '@/lib/load'
 import { parseRequest } from '@/lib/request';
 import { normalizeSubscription } from '@/lib/subscription';
 import { canViewTeamSubscription } from '@/permissions';
+import { uuidParam } from '@/lib/schema';
 
 const headers = {
   'Cache-Control': 'private, no-store, max-age=0',
@@ -12,7 +13,7 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   const schema = z.object({
-    teamId: z.string().uuid().optional(),
+    teamId: uuidParam.optional(),
   });
 
   const { auth, query, error } = await parseRequest(request, schema);

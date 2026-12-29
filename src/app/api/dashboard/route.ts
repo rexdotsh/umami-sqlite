@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { lowercaseEntityIds } from '@/lib/boards';
 import { hasValidBoardReports } from '@/permissions';
 import { parseRequest } from '@/lib/request';
 import { badRequest, json, unauthorized } from '@/lib/response';
@@ -24,7 +25,7 @@ export async function POST(request: Request) {
   const schema = z.object({
     name: z.string().max(200).optional(),
     description: z.string().max(500).optional(),
-    parameters: z.object({}).passthrough().optional(),
+    parameters: z.object({}).passthrough().transform(lowercaseEntityIds).optional(),
   });
 
   const { auth, body, error } = await parseRequest(request, schema);

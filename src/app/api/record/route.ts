@@ -11,7 +11,7 @@ import { getRecorderConfig } from '@/lib/recorder';
 import { getReplayEventCount } from '@/lib/replay';
 import { parseRequest } from '@/lib/request';
 import { badRequest, forbidden, json, payloadTooLarge, serverError } from '@/lib/response';
-import { unixTimestampParam } from '@/lib/schema';
+import { unixTimestampParam, uuidParam } from '@/lib/schema';
 import { getWebsite } from '@/queries/prisma';
 import { saveRecording } from '@/queries/sql';
 import { saveHeatmapEvents } from '@/queries/sql/heatmap/saveHeatmapEvents';
@@ -29,7 +29,7 @@ const schema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('record'),
     payload: z.object({
-      website: z.uuid(),
+      website: uuidParam,
       events: z.array(z.any()).max(200),
       timestamp: unixTimestampParam.optional(),
     }),
@@ -37,7 +37,7 @@ const schema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('heatmap'),
     payload: z.object({
-      website: z.uuid(),
+      website: uuidParam,
       events: z
         .array(
           z.discriminatedUnion('type', [

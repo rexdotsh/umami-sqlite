@@ -253,7 +253,7 @@ export async function transferWebsite(
           type: BOARD_TYPES.website,
           parameters: {
             path: (isSqlite() ? '$.websiteId' : ['websiteId']) as string[],
-            equals: websiteId,
+            equals: updated.id,
           },
           ...(current.teamId
             ? { teamId: current.teamId }

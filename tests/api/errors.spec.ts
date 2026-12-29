@@ -91,6 +91,18 @@ test.describe('Errors', () => {
     );
   });
 
+  test('POST /api/send treats ids in another case as the same website and event', async ({
+    api,
+  }) => {
+    const again = await api
+      .with({ 'user-agent': persona.userAgent })
+      .post('/api/send', errorPayload(websiteId.toUpperCase(), { eventId: eventId.toUpperCase() }));
+
+    // The next test counts occurrences, so this also checks that no event was added.
+    expect(again.status).toBe(200);
+    expect(again.body).toMatchObject({ issueId, eventId });
+  });
+
   test('GET /api/websites/{websiteId}/errors/stats totals all occurrences', async ({ admin }) => {
     const response = await admin.get(`${base}/stats`, { params: range });
 

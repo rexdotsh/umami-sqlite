@@ -3,14 +3,15 @@ import { parseRequest } from '@/lib/request';
 import { badRequest, json, unauthorized } from '@/lib/response';
 import { canTransferWebsiteToTeam, canTransferWebsiteToUser } from '@/permissions';
 import { transferWebsite } from '@/queries/prisma';
+import { uuidParam } from '@/lib/schema';
 
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ websiteId: string }> },
 ) {
   const schema = z.object({
-    userId: z.uuid().optional(),
-    teamId: z.uuid().optional(),
+    userId: uuidParam.optional(),
+    teamId: uuidParam.optional(),
   });
 
   const { auth, body, error } = await parseRequest(request, schema);

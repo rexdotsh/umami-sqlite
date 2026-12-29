@@ -3,13 +3,13 @@ import { uuid } from '@/lib/crypto';
 import { getRandomChars } from '@/lib/generate';
 import { parseRequest } from '@/lib/request';
 import { badRequest, json, serverError, unauthorized } from '@/lib/response';
-import { anyObjectParam } from '@/lib/schema';
+import { anyObjectParam, uuidParam } from '@/lib/schema';
 import { canUpdateEntity } from '@/permissions';
 import { createShare } from '@/queries/prisma';
 
 export async function POST(request: Request) {
   const schema = z.object({
-    entityId: z.uuid(),
+    entityId: uuidParam,
     shareType: z.coerce.number().int(),
     name: z.string().max(200),
     slug: z.string().max(100).optional(),
